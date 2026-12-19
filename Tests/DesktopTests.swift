@@ -67,7 +67,7 @@ extension Desktop {
       let other = later.vertices.map { $0.y }
       expect(duration > 0 && !positions.isEmpty && positions != other, "animated pose \(kind)")
     }
-    actor.config.sound = false
+    actor.config.audio = SoundProfile(click: false, enabled: false)
     actor.start = .zero
     actor.release()
     actor.start = .zero
@@ -171,6 +171,19 @@ extension Desktop {
     bind(\.opacity).wrappedValue = 0.65
     bind(\.size).wrappedValue = 280
     expect(abs(panel.alphaValue - 0.65) < 0.01 && panel.frame.width == 280, "scale and opacity")
+    bind(\.note).wrappedValue = "备注"
+    add(copy: true)
+    expect(
+      current.id != actor.config.id && current.note == "备注" && current.size == 280
+        && actors[current.id]?.position != actor.position, "duplicate with separate ID and position"
+    )
+    bind(\.note).wrappedValue = "副本"
+    saveNow()
+    let copyPrefs = try? JSONDecoder().decode(Preferences.self, from: Data(contentsOf: Self.file))
+    expect(
+      copyPrefs?.activeID == current.id && copyPrefs?.pets.first?.note == "备注",
+      "persist active slot and independent notes")
+    remove()
     for _ in 0..<12 { add() }
     expect(
       actors.count == 12 && prefs.pets.count == 12
@@ -232,6 +245,10 @@ extension Desktop {
     print("PASS \(checks) desktop checks")
     if ProcessInfo.processInfo.environment["ARK_TEST_NETWORK"] == "1" {
       Task { @MainActor in
+        do { try await checkAudio() } catch {
+          fputs("Audio: " + error.localizedDescription + "\n", stderr)
+          exit(12)
+        }
         await sync(OnlineLibrary.upstream)
         let roster = groups.filter { $0.matches("干员", query: "") }
         let outfits = roster.flatMap { $0.skins }
@@ -243,6 +260,24 @@ extension Desktop {
           exit(7)
         }
         print("PASS upstream metadata: \(roster.count) operators, \(outfits.count) outfits")
+        guard
+          let outfit = outfits.first(where: {
+            $0.folder.lastPathComponent == "4134_cetsyr_epoque#50"
+          }),
+          voices.tracks(outfit)["中配"] == [
+            "voice_cn/char_4134_cetsyr_epoque#50/cn_034.mp3",
+            "voice_cn/char_4134_cetsyr/cn_034.mp3",
+          ],
+          voices.available(outfit, SoundProfile()).count == 4,
+          outfits.allSatisfy({ !voices.tracks($0).isEmpty }),
+          OnlineLibrary.popular.allSatisfy({ id in
+            outfits.contains(where: { $0.folder.lastPathComponent == id })
+          })
+        else {
+          fputs("roster voice mapping failed\n", stderr)
+          exit(13)
+        }
+        print("PASS voice mappings for every indexed outfit and popular IDs")
         await sync(OnlineLibrary.example)
         guard let skin = models.first(where: { $0.remote != nil }) else {
           fputs("Catalog: " + message + "\n", stderr)
@@ -275,6 +310,47 @@ extension Desktop {
         } catch {
           fputs(error.localizedDescription, stderr)
           exit(11)
+        }
+        do {
+          let first = current.model
+          let dir = prefs.library!
+          let png = first.folder.appendingPathComponent("Mochi.png")
+          let initial = try Data(contentsOf: png)
+          let attributes = try first.atlas.resourceValues(forKeys: [.contentModificationDateKey])
+          await sync(OnlineLibrary.example)
+          guard prefs.library == dir, models.last?.remote == nil else {
+            throw PetError("resync lost data")
+          }
+          try initial.prefix(42).write(to: png, options: .atomic)
+          models = [.example] + (try Model.scan(dir, origin: prefs.librarySource))
+          guard let repair = models.last, repair.remote != nil else {
+            throw PetError("missing PNG not detected")
+          }
+          let cancelled = Task { @MainActor in await batch([repair]) }
+          cancelled.cancel()
+          await cancelled.value
+          guard try Data(contentsOf: png).count == 42 else {
+            throw PetError("cancelled transfer wrote data")
+          }
+          message = ""
+          await batch([repair])
+          guard try Data(contentsOf: png) == initial, models.last?.remote == nil,
+            try first.atlas.resourceValues(forKeys: [.contentModificationDateKey])
+              .contentModificationDate == attributes.contentModificationDate
+          else { throw PetError("repair failed " + message) }
+          var alias = models.last!
+          alias.name = "DuplicateModel"
+          alias.atlas = dir.appendingPathComponent("zzz.atlas")
+          let cards = OperatorGroup.groups([models.last!, alias])
+          guard cards.count == 1, cards[0].matches("全部", query: "DuplicateModel") else {
+            throw PetError("deduplication")
+          }
+          print(
+            "PASS resync, cancelled batch, partial PNG repair, original atlas preserved, searchable aliases"
+          )
+        } catch {
+          fputs("Repair: " + error.localizedDescription + "\n", stderr)
+          exit(14)
         }
         print("PASS HTTPS raw #1.skel download, deployment, four actions and uncached reload")
         NSApp.terminate(nil)

@@ -68,7 +68,7 @@ struct Patrol {
       mode = .walking
     }
     guard let end = target else { return point }
-    let speed = mode == .returning ? 1.35 * stride : max(1, pet.speed)
+    let speed = mode == .returning ? 1.35 * stride : stride * pet.strideRate
     rate = min(2.5, max(0.4, speed / stride))
     facing = end > point.x ? 1 : -1
     if abs(point.x - end) <= speed * dt {

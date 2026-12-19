@@ -1,4 +1,5 @@
 import AVFoundation
+import ServiceManagement
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -43,8 +44,8 @@ final class Actor {
   var needsSave = false
   var last = CACurrentMediaTime()
   var idle = 0.0
-  var player: AVAudioPlayer?
-  var click: NSSound?
+  let sound = PetAudio()
+  var performedSpecial = false
   var save: ((CGPoint) -> Void)?
   var menu: ((NSEvent) -> Void)?
   init(_ pet: Companion, gpu: GPU, index: Int) throws {
@@ -101,6 +102,7 @@ final class Actor {
     idle = 0
     if moved {
       constrain()
+      performedSpecial = false
       needsSave = true
       save?(position)
     } else {
@@ -108,23 +110,10 @@ final class Actor {
     }
   }
   func interact() {
+    idle = 0
+    performedSpecial = false
     stage.play(2, once: true)
-    click?.stop()
-    let audio = config.audio
-    if audio.click {
-      click = NSSound(contentsOfFile: "/System/Library/Sounds/Pop.aiff", byReference: true)
-      click?.volume = Float(audio.volume)
-      click?.play()
-    }
-    player?.stop()
-    if audio.enabled, let file = audio.voices[audio.language] {
-      player = try? AVAudioPlayer(contentsOf: file)
-      player?.volume = Float(audio.voiceVolume)
-      if let player {
-        player.prepareToPlay()
-        player.play(atTime: player.deviceCurrentTime + (audio.click ? 0.12 : 0))
-      }
-    }
+    sound.play(config)
   }
   func constrain() {
     let screen = (panel.screen ?? NSScreen.main)!.visibleFrame
@@ -141,6 +130,10 @@ final class Actor {
       || config.snap != pet.snap || config.patrol != pet.patrol || config.height != pet.height
     {
       travel.stop()
+    }
+    if config.rest != pet.rest || !config.visible && pet.visible {
+      idle = 0
+      performedSpecial = false
     }
     config = pet
     if previousSize != pet.size {
@@ -159,7 +152,7 @@ final class Actor {
       }
     } else {
       panel.orderOut(nil)
-      player?.stop()
+      sound.stop()
     }
   }
   func tick() {
@@ -168,7 +161,10 @@ final class Actor {
     last = now
     guard panel.isVisible else { return }
     let active = !editing && !config.locked && start == nil && !stage.interacting
-    if active, let screen = panel.screen?.visibleFrame {
+    if active, let display = panel.screen {
+      let screen =
+        NSApp.currentSystemPresentationOptions.contains(.fullScreen)
+        ? display.frame : display.visibleFrame
       let next = travel.advance(position, dt: dt, pet: config, screen: screen, foot: foot)
       if next != position {
         position = next
@@ -191,7 +187,8 @@ final class Actor {
     }
     guard panel.occlusionState.contains(.visible) else { return }
     idle = stage.interacting || start != nil || editing ? 0 : idle + dt
-    if idle >= config.rest && travel.mode == .idle {
+    if !performedSpecial && idle >= config.rest && travel.mode == .idle {
+      performedSpecial = true
       stage.play(3, once: true)
       idle = 0
     }
@@ -204,12 +201,27 @@ final class Desktop: NSObject, ObservableObject, NSApplicationDelegate {
     for: .applicationSupportDirectory, in: .userDomainMask)[0]
     .appendingPathComponent(Bundle.main.bundleIdentifier!).appendingPathComponent("desktop.json")
   @Published var prefs = Preferences()
-  @Published var selected = 0
+  @Published var selected = 0 {
+    didSet {
+      if selected != oldValue {
+        voiceStatus = ""
+        motion = 0
+        save()
+      }
+    }
+  }
+  @Published var voices = VoiceCatalog()
+  @Published var voiceStatus = ""
+  @Published var voiceSync = false
   @Published var page = 0
   @Published var models = [Model.example] {
     didSet { groups = OperatorGroup.groups(models) }
   }
   @Published var groups = OperatorGroup.groups([Model.example])
+  var transfer: Task<Void, Never>?
+  var transferID = UUID()
+  @Published var progress = ""
+  @Published var fraction = 0.0
   @Published var busy = false
   @Published var message = ""
   @Published var motion = 0
@@ -226,11 +238,24 @@ final class Desktop: NSObject, ObservableObject, NSApplicationDelegate {
     fullscreen = value
     for p in prefs.pets {
       if value {
+        actors[p.id]?.sound.stop()
         actors[p.id]?.panel.orderOut(nil)
       } else {
         actors[p.id]?.apply(p, allSpaces: prefs.onAllSpaces)
       }
     }
+  }
+  @Published var loginEnabled = SMAppService.mainApp.status == .enabled
+  func login(_ on: Bool) {
+    let service = SMAppService.mainApp
+    do {
+      if on { try service.register() } else { try service.unregister() }
+      if service.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
+    } catch { message = error.localizedDescription }
+    loginEnabled = service.status == .enabled
+  }
+  func applicationDidBecomeActive(_ notification: Notification) {
+    loginEnabled = SMAppService.mainApp.status == .enabled
   }
   var timer: Timer?
   var delayedSave: DispatchWorkItem?
@@ -249,8 +274,18 @@ final class Desktop: NSObject, ObservableObject, NSApplicationDelegate {
       (1...12).contains(saved.pets.count)
     {
       prefs = saved
+      selected = saved.pets.firstIndex(where: { $0.id == saved.activeID }) ?? 0
     }
-    if let root = prefs.library { loadLibrary(root) }
+    if prefs.defaultAudio == nil {
+      if FileManager.default.fileExists(atPath: Self.file.path) {
+        for i in prefs.pets.indices where !prefs.pets[i].customized {
+          let legacy = prefs.pets[i].audio
+          prefs.pets[i].audio = legacy
+        }
+      }
+      prefs.defaultAudio = SoundProfile(volume: 0.65, voiceVolume: 0.65)
+    }
+    if let root = prefs.library { scanLibrary(root) }
     item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     item.button?.image = NSImage(
       systemSymbolName: "diamond.inset.filled", accessibilityDescription: "ArkMates")
@@ -294,11 +329,19 @@ final class Desktop: NSObject, ObservableObject, NSApplicationDelegate {
     }
     settings.contentView = NSHostingView(rootView: SettingsView(store: self))
     schedule()
+    if !item.isVisible { NSApp.setActivationPolicy(.regular) }
+    NSWorkspace.shared.notificationCenter.addObserver(
+      self, selector: #selector(resetAudio), name: NSWorkspace.didWakeNotification, object: nil)
+    Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
+      guard let self else { return }
+      if prefs.pets.contains(where: { self.actors[$0.id]?.position != $0.location }) { saveNow() }
+    }
     if prefs.openSettings || !message.isEmpty || !item.isVisible { openSettings() }
     #if TESTING
       DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { self.testDesktop() }
     #endif
   }
+  @objc func resetAudio() { actors.values.forEach { $0.sound.reset() } }
   func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool
   {
     openSettings()
@@ -325,6 +368,12 @@ final class Desktop: NSObject, ObservableObject, NSApplicationDelegate {
       selected = j
       NSMenu.popUpContextMenu(makeMenu(), with: event, for: actor.stage)
     }
+    actor.sound.defaults = prefs.defaultAudio
+    actor.sound.catalog = voices
+    actor.sound.report = { [weak self] text in
+      if let self, self.current.id == p.id { self.voiceStatus = text }
+    }
+    voiceStatus = ""
     actors[p.id] = actor
     if !fullscreen { actor.apply(p, allSpaces: prefs.onAllSpaces) }
   }
@@ -351,8 +400,12 @@ final class Desktop: NSObject, ObservableObject, NSApplicationDelegate {
   }
   func saveNow() {
     var snapshot = prefs
+    snapshot.activeID = current.id
     for i in snapshot.pets.indices {
       snapshot.pets[i].location = actors[snapshot.pets[i].id]?.position
+      if prefs.pets[i].location != snapshot.pets[i].location {
+        prefs.pets[i].location = snapshot.pets[i].location
+      }
     }
     do {
       try FileManager.default.createDirectory(
@@ -361,7 +414,11 @@ final class Desktop: NSObject, ObservableObject, NSApplicationDelegate {
     } catch { message = error.localizedDescription }
   }
   func update() {
-    if !fullscreen { for p in prefs.pets { actors[p.id]?.apply(p, allSpaces: prefs.onAllSpaces) } }
+    for p in prefs.pets {
+      actors[p.id]?.sound.defaults = prefs.defaultAudio
+      actors[p.id]?.sound.catalog = voices
+      if !fullscreen { actors[p.id]?.apply(p, allSpaces: prefs.onAllSpaces) }
+    }
     save()
   }
   func bind<T>(_ path: WritableKeyPath<Companion, T>) -> Binding<T> {
@@ -385,9 +442,22 @@ final class Desktop: NSObject, ObservableObject, NSApplicationDelegate {
       message = error.localizedDescription
     }
   }
-  func add() {
+  func add(copy: Bool = false) {
     guard prefs.pets.count < 12 else { return }
-    prefs.pets.append(Companion())
+    var pet = copy ? current : Companion(multiplier: 1)
+    pet.id = UUID()
+    pet.location = nil
+    if copy {
+      pet.visible = true
+      if let pos = actors[current.id]?.position {
+        pet.location = CGPoint(
+          x: pos.x
+            + ((pos.x > (actors[current.id]?.panel.screen?.visibleFrame.midX ?? 0))
+              ? -pet.size : pet.size) * 0.7,
+          y: pos.y)
+      }
+    }
+    prefs.pets.append(pet)
     do {
       try install(prefs.pets.count - 1)
       selected = prefs.pets.count - 1
@@ -405,13 +475,33 @@ final class Desktop: NSObject, ObservableObject, NSApplicationDelegate {
     prefs.pets.remove(at: i)
     save()
   }
-  func loadLibrary(_ url: URL) {
-    do {
-      models = [.example] + (try Model.scan(url))
-      prefs.library = url
-    } catch { message = error.localizedDescription }
+  func scanLibrary(_ url: URL) {
+    guard !busy else { return }
+    busy = true
+    progress = "正在校验本地素材…"
+    let source = url == prefs.library ? prefs.librarySource : nil
+    Task { @MainActor in
+      defer {
+        busy = false
+        progress = ""
+      }
+      do {
+        let list = try await Task.detached { try Model.scan(url, origin: source) }.value
+        models = [.example] + list
+        prefs.librarySource =
+          source
+          ?? (url.path.hasPrefix(OnlineLibrary.catalogs.path + "/")
+            ? try? String(contentsOf: url.appendingPathComponent("source.txt"), encoding: .utf8)
+            : nil)
+        prefs.library = url
+        save()
+      } catch {
+        message = error.localizedDescription
+        if !settings.isVisible { openSettings() }
+      }
+    }
   }
-  func choose(_ voice: Bool) {
+  func choose(_ voice: Bool, language: String? = nil) {
     let dialog = NSOpenPanel()
     dialog.canChooseDirectories = !voice
     dialog.canChooseFiles = voice
@@ -421,17 +511,19 @@ final class Desktop: NSObject, ObservableObject, NSApplicationDelegate {
     dialog.beginSheetModal(for: settings) { [weak self] result in
       guard let self, result == .OK, let url = dialog.url else { return }
       if voice {
-        guard (try? AVAudioPlayer(contentsOf: url)) != nil else {
+        guard let data = try? Data(contentsOf: url, options: .mappedIfSafe), VoiceCache.valid(data)
+        else {
           message = "无法播放这段音频，请选择兼容的音频文件。"
           return
         }
-        let language = current.audio.language
-        prefs.pets[selected].audio.voices[language] = url
-        prefs.pets[selected].audio.enabled = true
+        var profile = current.effective(prefs.defaultAudio)
+        profile.language = language ?? profile.language
+        profile.voices[profile.language] = url
+        profile.enabled = true
+        prefs.pets[selected].audio = profile
         update()
       } else {
-        loadLibrary(url)
-        save()
+        scanLibrary(url)
       }
     }
   }
@@ -467,8 +559,60 @@ final class Desktop: NSObject, ObservableObject, NSApplicationDelegate {
     add(current.visible ? "隐藏当前桌宠" : "显示当前桌宠", #selector(toggle))
     add("显示全部桌宠", #selector(showAll))
     menu.addItem(.separator())
+    if prefs.pets.count < 12 {
+      add("新增桌宠", #selector(createPet))
+      add("复制当前桌宠", #selector(duplicatePet))
+    }
+    if prefs.pets.count > 1 { add("移除当前桌宠…", #selector(confirmRemoval)) }
+    for (index, pet) in prefs.pets.enumerated() {
+      let entry = menu.addItem(
+        withTitle: "\(index+1) · " + pet.title + (pet.visible ? "" : "（隐藏）"),
+        action: #selector(editPet(_:)), keyEquivalent: "")
+      entry.target = self
+      entry.tag = index
+      entry.state = index == selected ? .on : .off
+    }
+    menu.addItem(.separator())
+    add("重新启动", #selector(restart))
+    menu.addItem(.separator())
     add("退出 ArkMates", #selector(quit))
     return menu
+  }
+  @objc func createPet() {
+    add()
+    openSettings()
+  }
+  @objc func duplicatePet() {
+    add(copy: true)
+    openSettings()
+  }
+  @objc func editPet(_ item: NSMenuItem) {
+    guard prefs.pets.indices.contains(item.tag) else { return }
+    selected = item.tag
+    openSettings()
+  }
+  @objc func confirmRemoval() {
+    let alert = NSAlert()
+    alert.messageText = "移除「" + current.title + "」及其槽位设置？"
+    alert.informativeText = "素材文件将保留。"
+    alert.addButton(withTitle: "移除")
+    alert.addButton(withTitle: "取消")
+    if alert.runModal() == .alertFirstButtonReturn { remove() }
+  }
+  @objc func restart() {
+    saveNow()
+    let config = NSWorkspace.OpenConfiguration()
+    config.createsNewApplicationInstance = true
+    NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: config) {
+      [weak self] app, error in
+      DispatchQueue.main.async {
+        if let app, app.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+          NSApp.terminate(nil)
+        } else {
+          self?.message = error?.localizedDescription ?? "重启失败"
+        }
+      }
+    }
   }
   @objc func lock() {
     prefs.pets[selected].locked.toggle()

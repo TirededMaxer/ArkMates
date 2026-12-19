@@ -17,7 +17,7 @@ if [[ ! -f "$app/Resources/ArkMates.icns" || Scripts/Icon.swift -nt "$app/Resour
   iconutil -c icns .build/ArkMates.iconset -o "$app/Resources/ArkMates.icns"
 fi
 cp Resources/Info.plist "$app/"
-cp LICENSE NOTICE.md "$app/Resources/"
+cp LICENSE NOTICE.md Resources/voiceIndex.json "$app/Resources/"
 
 if [[ ! -f "$app/Resources/Example/Mochi.json" || Scripts/Companion.swift -nt "$app/Resources/Example/Mochi.json" ]]; then
   swift Scripts/Companion.swift "$app/Resources/Example"

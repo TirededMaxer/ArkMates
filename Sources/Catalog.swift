@@ -8,7 +8,21 @@ struct OperatorGroup: Identifiable {
   let enemy: Bool
   var local: Bool { skins.contains { $0.remote == nil } }
   static func groups(_ list: [Model]) -> [OperatorGroup] {
-    let grouped = Dictionary(grouping: list) { model in
+    var unique = [Model]()
+    var seen = [String: Int]()
+    for m in list.sorted(by: { $0.id < $1.id }) {
+      if let key = m.digest, let index = seen[key] {
+        var aliases = unique[index].aliases ?? []
+        aliases += [m.name, m.folder.lastPathComponent, m.id, m.english ?? ""].filter {
+          !$0.isEmpty
+        }
+        unique[index].aliases = aliases
+      } else {
+        if let key = m.digest { seen[key] = unique.count }
+        unique.append(m)
+      }
+    }
+    let grouped = Dictionary(grouping: unique) { model in
       model.kind == "Operator" ? "operator/" + (model.character ?? model.name) : model.id
     }
     return grouped.map { key, members in
@@ -38,7 +52,8 @@ struct OperatorGroup: Identifiable {
     }
     return query.isEmpty
       || skins.contains { model in
-        model.name.localizedCaseInsensitiveContains(query)
+        model.detail.localizedCaseInsensitiveContains(query)
+          || model.folder.lastPathComponent.localizedCaseInsensitiveContains(query)
           || (model.english ?? "").localizedCaseInsensitiveContains(query)
           || model.atlas.lastPathComponent.localizedCaseInsensitiveContains(query)
       }

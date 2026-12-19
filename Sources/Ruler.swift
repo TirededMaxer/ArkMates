@@ -78,7 +78,10 @@ struct PatrolRuler: View {
   private var pet: Companion { store.current }
   private func gesture(_ part: Int, _ span: Double) -> some Gesture {
     DragGesture(minimumDistance: 0, coordinateSpace: .global).onChanged { value in
-      if drag == nil { drag = (store.ruler?.frame.origin ?? .zero, pet) }
+      if drag == nil {
+        if part < 3 { handle = part }
+        drag = (store.ruler?.frame.origin ?? .zero, pet)
+      }
       guard let saved = drag else { return }
       let p = saved.pet
       let dx = (value.translation.width / span * 100).rounded() / 100
@@ -100,6 +103,17 @@ struct PatrolRuler: View {
       store.adjust(left, right, height)
     }.onEnded { _ in drag = nil }
   }
+  @FocusState private var handle: Int?
+  private func nudge(_ direction: MoveCommandDirection) {
+    guard let part = handle, direction == .left || direction == .right else { return }
+    let d =
+      (direction == .left ? -1.0 : 1.0) * (NSEvent.modifierFlags.contains(.shift) ? 0.05 : 0.01)
+    let pan = min(1 - pet.upper, max(-pet.lower, d))
+    let a = part == 2 ? pet.lower + pan : part == 0 ? pet.lower + d : pet.lower
+    let b =
+      part == 2 ? pet.upper + pan : part == 1 ? max(pet.lower + 0.05, pet.upper + d) : pet.upper
+    store.adjust(a, b, pet.height ?? 0)
+  }
   private func percent(_ value: Double) -> String { "\(Int((value*100).rounded()))%" }
   var body: some View {
     GeometryReader { geo in
@@ -113,7 +127,9 @@ struct PatrolRuler: View {
           Rectangle().fill(dark.opacity(0.2)).frame(height: 2).position(x: geo.size.width / 2, y: y)
         }
         Rectangle().fill(cyan).frame(width: right - left, height: 3).frame(height: 12)
-          .contentShape(Rectangle()).position(x: (left + right) / 2, y: y).gesture(gesture(2, span))
+          .contentShape(Rectangle()).focusable().focused($handle, equals: 2).position(
+            x: (left + right) / 2, y: y
+          ).gesture(gesture(2, span))
         ForEach(0..<2, id: \.self) { i in
           let x = i == 0 ? left : right
           let offset: Double = right - left < 66 ? (i == 0 ? -21 : 21) : 0
@@ -124,7 +140,9 @@ struct PatrolRuler: View {
               .foregroundStyle(.white).padding(.horizontal, 5).fixedSize().frame(height: 22)
               .background(dark)
               .cornerRadius(3).offset(x: offset, y: -12)
-          }.frame(width: 60, height: 54).contentShape(Rectangle()).position(x: x, y: y - 22)
+          }.frame(width: 60, height: 54).contentShape(Rectangle()).focusable().focused(
+            $handle, equals: i
+          ).position(x: x, y: y - 22)
             .gesture(gesture(i, span))
         }
         if desktop {
@@ -139,6 +157,6 @@ struct PatrolRuler: View {
             .position(x: geo.size.width / 2, y: 23)
         }
       }.font(.system(size: 12, weight: .bold, design: .monospaced))
-    }.frame(height: desktop ? 104 : 60)
+    }.frame(height: desktop ? 104 : 60).onMoveCommand(perform: nudge)
   }
 }

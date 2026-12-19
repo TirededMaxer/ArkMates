@@ -60,8 +60,15 @@ extension View {
 
 struct SettingsView: View {
   @ObservedObject var store: Desktop
+  @State private var globalSound = false
   @State private var online = false
-  @State private var source = OnlineLibrary.upstream
+  @State private var source = OnlineLibrary.mirrors[0]
+  @State private var parent: URL?
+  @State private var queue: [Model] = []
+  private var target: URL? {
+    guard let base = try? OnlineLibrary.normalize(source) else { return nil }
+    return OnlineLibrary.destination(base, parent: parent, current: store.prefs.library)
+  }
   @State private var pending: Model?
   @State private var query = ""
   @State private var filter = "全部"
@@ -84,7 +91,7 @@ struct SettingsView: View {
       ScrollView(.horizontal, showsIndicators: true) {
         HStack(spacing: 8) {
           ForEach(group.skins) { model in
-            let selected = model.id == pet.model.id
+            let selected = model.includes(pet.model.id)
             let title = model.name.components(separatedBy: " · ").last ?? model.name
             Button {
               choose(model)
@@ -134,31 +141,56 @@ struct SettingsView: View {
       }
       .sheet(isPresented: $online) {
         VStack(alignment: .leading, spacing: 14) {
-          section("在线获取干员目录")
+          section("素材库管理 · 同步在线目录")
           Text("默认读取原版使用的 Ark-Models 索引，仅载入角色和服装目录。选定服装后再下载模型。请只使用获授权的素材。").fixedSize(
             horizontal: false, vertical: true)
           TextField("HTTPS 素材库根目录", text: $source).textFieldStyle(.roundedBorder)
           HStack {
-            Button("原版目录") { source = OnlineLibrary.upstream }
+            Button("选择下载位置…") {
+              let dialog = NSOpenPanel()
+              dialog.canChooseDirectories = true
+              dialog.canChooseFiles = false
+              if dialog.runModal() == .OK { parent = dialog.url }
+            }
+            Button("默认位置") { parent = nil }
+          }
+          Text(target?.path ?? "请输入有效 HTTPS 地址").font(.caption).textSelection(.enabled)
+          HStack {
+            Button("jsDelivr") { source = OnlineLibrary.mirrors[0] }
+            Button("GitHub") { source = OnlineLibrary.upstream }
             Button("原创示例") { source = OnlineLibrary.example }
             Spacer()
             Button("取消") { online = false }
             Button("读取目录") {
               online = false
-              Task { await store.sync(source) }
+              store.begin { await store.sync(source, to: parent) }
             }.keyboardShortcut(.defaultAction)
           }
         }.padding(24).frame(width: 540)
+      }
+      .confirmationDialog(
+        "下载选中的 \(queue.count) 套素材？",
+        isPresented: Binding(get: { !queue.isEmpty }, set: { if !$0 { queue = [] } }),
+        presenting: queue
+      ) { list in
+        Button("开始下载") { store.begin { await store.batch(list) } }
+        Button("取消", role: .cancel) {}
+      } message: { list in
+        Text(
+          "共 \(list.count) 套，将保存在 " + (store.prefs.library?.path ?? "")
+            + "。批量下载可能占用大量空间，请确认有权使用这些素材。")
       }
       .confirmationDialog(
         "下载并部署这套素材？",
         isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }),
         presenting: pending
       ) { model in
-        Button("下载并部署") { Task { await store.download(model) } }
+        Button("下载并部署") { store.begin { await store.download(model) } }
         Button("取消", role: .cancel) {}
       } message: { model in
-        Text(model.name + " · " + (model.remote?.host ?? "") + "。仅使用受信任且已获授权的素材。")
+        Text(
+          model.name + " · " + (model.remote?.host ?? "") + "。仅使用受信任且已获授权的素材。\n" + model.folder.path
+        )
       }
       .alert(
         "ArkMates",
@@ -206,9 +238,10 @@ struct SettingsView: View {
       HStack {
         Text("SQUAD").font(.system(size: 10, weight: .bold, design: .monospaced)).foregroundStyle(
           cyan)
-        Text("已部署  \(store.prefs.pets.count) / 12").font(.caption.bold())
+        Text("\(store.prefs.pets.count) / 12").font(.caption.bold())
         Spacer()
-        chip("−") { store.remove() }.disabled(store.prefs.pets.count == 1)
+        chip("复制") { store.add(copy: true) }.disabled(store.prefs.pets.count == 12)
+        chip("−") { store.confirmRemoval() }.disabled(store.prefs.pets.count == 1)
         chip("+", true, cyan) { store.add() }.disabled(store.prefs.pets.count == 12)
       }
       LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 6), spacing: 4)
@@ -224,7 +257,7 @@ struct SettingsView: View {
             .frame(maxWidth: .infinity).frame(height: 24)
             .foregroundStyle(i == store.selected ? Color.white : slate)
             .tile(i == store.selected ? carbon : .white).opacity(p.visible ? 1 : 0.5)
-          }.help(p.model.name)
+          }.help(p.title + " · " + p.model.name)
         }
       }
       VStack(spacing: 7) {
@@ -232,7 +265,12 @@ struct SettingsView: View {
           Text("SLOT  " + String(format: "%02d", store.selected + 1)).font(
             .system(size: 10, weight: .bold, design: .monospaced)
           ).foregroundStyle(slate)
-          Spacer()
+          TextField(
+            "槽位备注",
+            text: Binding(
+              get: { pet.note ?? "" },
+              set: { store.bind(\.note).wrappedValue = String($0.prefix(32)) })
+          ).textFieldStyle(.plain).padding(4).tile(input)
           Button(pet.visible ? "隐藏" : "显示") { store.toggle() }.foregroundStyle(cyan)
         }
         ZStack {
@@ -250,7 +288,19 @@ struct SettingsView: View {
             }
           }.allowsHitTesting(false)
         }.frame(height: 154).clipShape(RoundedRectangle(cornerRadius: 4))
-        Text(pet.model.name).font(.headline).lineLimit(1)
+        if let skins = store.groups.first(where: {
+          $0.skins.contains(where: { $0.includes(pet.model.id) })
+        })?.skins, skins.count > 1, let pos = skins.firstIndex(where: { $0.includes(pet.model.id) })
+        {
+          HStack {
+            Button("◀") { choose(skins[(pos + skins.count - 1) % skins.count]) }.help("上一套服装")
+            Text(pet.model.name).font(.headline).lineLimit(1).frame(maxWidth: .infinity).help(
+              pet.model.name)
+            Button("▶") { choose(skins[(pos + 1) % skins.count]) }.help("下一套服装")
+          }.disabled(store.busy)
+        } else {
+          Text(pet.model.name).font(.headline).lineLimit(1)
+        }
         Text(pet.model.atlas.deletingPathExtension().lastPathComponent).font(
           .system(size: 11, design: .monospaced)
         ).foregroundStyle(slate).lineLimit(1)
@@ -301,7 +351,11 @@ struct SettingsView: View {
         if store.page == 0 {
           if store.busy { ProgressView().controlSize(.small) }
           chip("导入本地…") { store.choose(false) }.disabled(store.busy)
-          chip("在线获取干员目录", true, cyan) { online = true }.disabled(store.busy)
+          chip("素材库管理", true, cyan) {
+            parent = store.prefs.destination
+            source = store.prefs.librarySource ?? OnlineLibrary.mirrors[0]
+            online = true
+          }.disabled(store.busy)
         }
       }
       Text(subtitles[store.page]).foregroundStyle(slate)
@@ -310,6 +364,14 @@ struct SettingsView: View {
   }
   private var library: some View {
     VStack(alignment: .leading, spacing: 12) {
+      if store.busy {
+        HStack {
+          Text(store.progress).lineLimit(1).truncationMode(.middle).font(.caption)
+          Spacer()
+          chip("停止下载") { store.transfer?.cancel() }.disabled(store.transfer == nil)
+        }
+        ProgressView(value: store.fraction)
+      }
       HStack {
         Image(systemName: "magnifyingglass").foregroundStyle(slate)
         TextField("搜索干员名、服装或模型 ID…", text: $query).textFieldStyle(.plain)
@@ -327,7 +389,7 @@ struct SettingsView: View {
       ScrollView {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 122), spacing: 9)], spacing: 9) {
           ForEach(shown) { group in
-            let active = group.skins.contains { $0.id == pet.model.id }
+            let active = group.skins.contains { $0.includes(pet.model.id) }
             Button {
               if group.skins.count > 1 {
                 selection = selection?.id == group.id ? nil : group
@@ -337,7 +399,9 @@ struct SettingsView: View {
             } label: {
               VStack(alignment: .leading, spacing: 5) {
                 HStack {
-                  Text(group.name).fontWeight(.bold).lineLimit(1)
+                  let merged = group.skins.reduce(0) { $0 + $1.merged }
+                  Text(group.name + (merged > 0 ? " +\(merged)" : "")).fontWeight(.bold).lineLimit(
+                    1)
                   Spacer(minLength: 2)
                   if active {
                     Text("已部署").font(.system(size: 10, weight: .bold)).foregroundStyle(.white)
@@ -355,14 +419,14 @@ struct SettingsView: View {
                     .system(size: 10)
                   )
                   .foregroundStyle(group.rarity >= 5 ? Color(rgb: 0xe9a000) : slate)
-                }.font(.caption).foregroundStyle(slate)
+                }.font(.caption).lineLimit(1).minimumScaleFactor(0.65).foregroundStyle(slate)
               }.padding(10).tile(active ? cyan.opacity(0.07) : input, border: active ? cyan : edge)
                 .overlay(alignment: .leading) {
                   Rectangle().fill(
                     group.rarity >= 5 ? Color(rgb: 0xffb000) : (active ? cyan : slate)
                   ).frame(width: 4).cornerRadius(2)
                 }
-            }.disabled(store.busy).help(group.skins[0].name)
+            }.disabled(store.busy).help(group.skins.map { $0.detail }.joined(separator: "\n"))
           }
         }
         if shown.isEmpty { Text("没有匹配的模型").foregroundStyle(slate).padding(20) }
@@ -373,14 +437,23 @@ struct SettingsView: View {
             "\(store.groups.filter{$0.skins[0].kind == "Operator"}.count) 位干员  ·  \(store.models.count-1) 个外部模型"
           ).foregroundStyle(slate).help(root.path)
           Spacer()
+          if store.prefs.librarySource != nil {
+            let cloud = store.models.filter { $0.remote != nil }
+            let popular = cloud.filter {
+              OnlineLibrary.popular.contains($0.folder.lastPathComponent)
+            }
+            chip("热门 (\(popular.count))") { queue = popular }.disabled(
+              popular.isEmpty || store.busy)
+            chip("全部下载") { queue = cloud }.disabled(cloud.isEmpty || store.busy)
+          }
           chip("刷新") {
             store.gpu.motions.removeAllObjects()
             store.gpu.cache.removeAllObjects()
-            store.loadLibrary(root)
-          }
+            store.scanLibrary(root)
+          }.disabled(store.busy)
         }
       } else {
-        Text("点击「在线获取干员目录」载入原版干员与服装，也可以导入已有本地素材。").foregroundStyle(slate).font(.caption)
+        Text("点击「素材库管理」载入原版干员与服装，也可以导入已有本地素材。").foregroundStyle(slate).font(.caption)
       }
     }.card()
   }
@@ -406,36 +479,117 @@ struct SettingsView: View {
       ).controlSize(.small)
     }.padding(11).tile(input)
   }
+  private var profile: SoundProfile {
+    globalSound
+      ? store.prefs.defaultAudio ?? SoundProfile(volume: 0.65, voiceVolume: 0.65)
+      : pet.effective(store.prefs.defaultAudio)
+  }
+  private func setSound(_ value: SoundProfile) {
+    if globalSound {
+      store.prefs.defaultAudio = value
+    } else {
+      store.prefs.pets[store.selected].audio = value
+    }
+    if globalSound {
+      for p in store.prefs.pets where !p.customized { store.actors[p.id]?.sound.stop() }
+    }
+    store.actors[pet.id]?.sound.stop()
+    store.voiceStatus = ""
+    store.update()
+  }
+  private func soundBinding<T>(_ key: WritableKeyPath<SoundProfile, T>) -> Binding<T> {
+    Binding(
+      get: { profile[keyPath: key] },
+      set: {
+        var p = profile
+        p[keyPath: key] = $0
+        setSound(p)
+      })
+  }
   private var audio: some View {
-    VStack(alignment: .leading, spacing: 13) {
-      section("点击音效与互动语音  /  " + (pet.model.character ?? pet.model.name))
+    let available = store.voices.available(pet.model, profile)
+    let manual = store.voices.tracks(pet.model).isEmpty && pet.model.kind != "Enemy"
+    let choices =
+      globalSound
+      ? VoiceCatalog.languages.dropLast().map { $0.1 } : (manual ? ["中配", "日配"] : available)
+    let options =
+      choices + (choices.count > 1 && (!manual || globalSound || available.count > 1) ? ["随机"] : [])
+    let lang = options.contains(profile.language) ? profile.language : options.first ?? "中配"
+    return VStack(alignment: .leading, spacing: 12) {
       HStack {
-        option("点击音效", store.bind(\.audio.click))
-        option("互动语音", store.bind(\.audio.enabled))
+        section("点击音效与互动语音")
         Spacer()
-        ForEach(["中配", "日配"], id: \.self) { lang in
-          chip(lang, pet.audio.language == lang) {
-            store.bind(\.audio.language).wrappedValue = lang
+        chip("全局默认", globalSound) { globalSound = true }
+        chip("当前桌宠", !globalSound, cyan) { globalSound = false }
+      }
+      HStack {
+        option("基建点击音效", soundBinding(\.click))
+        option("互动语音", soundBinding(\.enabled)).disabled(!globalSound && pet.model.kind == "Enemy")
+        Spacer()
+        if !options.isEmpty {
+          Picker(
+            "配音语种",
+            selection: Binding(get: { lang }, set: { soundBinding(\.language).wrappedValue = $0 })
+          ) {
+            ForEach(options, id: \.self) { Text($0).tag($0) }
+          }.frame(width: 188).disabled(options.count < 2)
+        }
+      }
+      if !globalSound {
+        HStack {
+          Text(pet.customized ? "独立设置" : "跟随全局默认").font(.caption.bold()).foregroundStyle(cyan)
+          Text(
+            pet.model.kind == "Enemy"
+              ? "敌方单位仅播放点击音效"
+              : (manual
+                ? (available.isEmpty ? "未匹配到配音，可选本地音频" : "已设置本地音频")
+                : (lang == "随机" ? "每次从可用配音中随机选择" : "当前使用" + lang + " · 优先时装录音"))
+          ).foregroundStyle(slate)
+          Spacer()
+          if pet.customized {
+            chip("恢复跟随默认") {
+              let key = pet.soundKey
+              store.prefs.pets[store.selected].profiles?[key] = nil
+              store.prefs.pets[store.selected].voice = nil
+              store.actors[pet.id]?.sound.stop()
+              store.voiceStatus = ""
+              store.update()
+            }
           }
         }
       }
       HStack {
-        let file = pet.audio.voices[pet.audio.language]
-        Text(file?.lastPathComponent ?? "尚未导入" + pet.audio.language + "音频").lineLimit(1)
+        slider("点击音效音量", soundBinding(\.volume), 0...1)
+        slider("互动语音音量", soundBinding(\.voiceVolume), 0...1)
+      }
+      HStack {
+        chip("试听点击效果", true, cyan) { store.actors[pet.id]?.sound.play(pet, override: profile) }
+        Text(store.voiceStatus).lineLimit(1).font(.caption).foregroundStyle(slate)
         Spacer()
-        chip("选择本地音频…") { store.choose(true) }
-        if file != nil {
-          chip("移除") {
-            store.prefs.pets[store.selected].audio.voices[pet.audio.language] = nil
-            store.update()
+        if !globalSound && pet.model.kind != "Enemy" && lang != "随机" {
+          if let file = profile.voices[lang] {
+            chip("移除本地覆盖") {
+              var value = profile
+              value.voices[lang] = nil
+              setSound(value)
+            }.help(file.path)
+          } else {
+            chip("本地覆盖…") { store.choose(true, language: lang) }
           }
         }
-      }.padding(8).tile(input)
-      HStack {
-        slider("点击音效音量", store.bind(\.audio.volume), 0...1)
-        slider("互动语音音量", store.bind(\.audio.voiceVolume), 0...1)
+        chip(store.voiceSync ? "同步中…" : "更新配音索引") {
+          store.voiceSync = true
+          Task { @MainActor in
+            defer { store.voiceSync = false }
+            do {
+              store.voices = try await VoiceCatalog.refresh()
+              store.update()
+              store.voiceStatus = "已更新配音索引"
+            } catch { store.message = error.localizedDescription }
+          }
+        }.disabled(store.voiceSync)
       }
-      chip("试听点击效果") { store.actors[pet.id]?.interact() }
+      Text("首次点击按需联网获取音效和可用配音，之后优先使用本地缓存。").font(.caption).foregroundStyle(slate)
     }.card()
   }
   private var behavior: some View {
@@ -453,7 +607,17 @@ struct SettingsView: View {
           Binding(get: { pet.flipped ?? false }, set: { store.bind(\.flipped).wrappedValue = $0 })
         ).disabled(pet.patrol && !pet.locked)
       }
-      slider("专属待机等待时间", store.bind(\.rest), 5...300, " 秒")
+      HStack {
+        slider("专属待机等待时间", store.bind(\.rest), 1...3600, " 秒")
+        TextField(
+          "秒",
+          value: Binding(
+            get: { Int(pet.rest) },
+            set: { store.bind(\.rest).wrappedValue = Double(min(3600, max(1, $0))) }),
+          format: .number.grouping(.never)
+        ).frame(width: 54).textFieldStyle(.roundedBorder)
+        Text("秒")
+      }
       Text("开启鼠标穿透后，可从菜单栏菱形图标重新打开设置。").font(.caption).foregroundStyle(slate)
     }.card()
   }
@@ -465,8 +629,15 @@ struct SettingsView: View {
         chip("在桌面调整范围", true, cyan) { store.editTrack() }.disabled(pet.locked || !pet.visible)
         chip("重置范围") { store.adjust(0, 1, 0) }
       }
+      HStack {
+        chip("左侧") { store.adjust(0, 0.35, pet.height ?? 0) }
+        chip("居中") { store.adjust(0.3, 0.7, pet.height ?? 0) }
+        chip("右侧") { store.adjust(0.65, 1, pet.height ?? 0) }
+        chip("全宽") { store.adjust(0, 1, pet.height ?? 0) }
+      }
       PatrolRuler(store: store, desktop: false)
-      Text("拖动两端调整范围，拖动青色线段平移。桌面编辑时可拖动高度，按 Esc 完成。").font(.caption).foregroundStyle(slate)
+      Text("拖动两端或平移青色线段。方向键微调 1%，按住 Shift 微调 5%。桌面编辑按 Esc 完成。").font(.caption).foregroundStyle(
+        slate)
       HStack {
         option("自动巡逻", store.bind(\.patrol))
         option(
@@ -475,7 +646,10 @@ struct SettingsView: View {
       }
       if pet.locked { Text("位置已锁定，解锁后恢复巡逻。").foregroundStyle(slate) }
       HStack {
-        slider("移动速度", store.bind(\.speed), 10...180, " pt/s")
+        slider(
+          "自然步速",
+          Binding(get: { pet.strideRate }, set: { store.bind(\.multiplier).wrappedValue = $0 }),
+          0.4...2.5)
         let maximum = max(
           1, (store.actors[pet.id]?.panel.screen?.visibleFrame.height ?? 900) - pet.size)
         slider(
@@ -489,6 +663,7 @@ struct SettingsView: View {
   private var system: some View {
     VStack(alignment: .leading, spacing: 14) {
       section("窗口与性能")
+      option("登录时自动启动", Binding(get: { store.loginEnabled }, set: store.login))
       option(
         "跟随所有桌面和全屏空间",
         Binding(
@@ -525,11 +700,14 @@ struct SettingsView: View {
         }
       }.padding(12).tile(input)
       Divider()
-      Text("ArkMates  /  macOS  ·  0.2.0").font(.system(size: 12, design: .monospaced))
+      Text(
+        "ArkMates  /  macOS  ·  \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")"
+      ).font(.system(size: 12, design: .monospaced))
         .foregroundStyle(slate)
       HStack {
         chip("显示全部桌宠") { store.showAll() }
         Spacer()
+        chip("重新启动") { store.restart() }
         chip("退出 ArkMates") { store.quit() }
       }
     }.card()

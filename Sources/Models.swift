@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 
 func safeName(_ name: String) -> Bool {
   !name.isEmpty && name != "." && !name.contains("..")
@@ -17,6 +18,13 @@ struct Model: Identifiable, Codable, Equatable {
   var english: String?
   var rarity: Int?
   var standard: Bool?
+  var digest: String?
+  var aliases: [String]?
+  func includes(_ other: String) -> Bool { id == other || aliases?.contains(other) == true }
+  var merged: Int { aliases?.filter { $0.hasPrefix("/") }.count ?? 0 }
+  var detail: String {
+    ([name] + (aliases ?? []).filter { !$0.hasPrefix("/") }).joined(separator: " · ")
+  }
   var id: String { atlas.path }
   var folder: URL { atlas.deletingLastPathComponent() }
   static var example: Model {
@@ -48,16 +56,19 @@ struct Model: Identifiable, Codable, Equatable {
     else { throw invalid }
     return true
   }
-  static func scan(_ root: URL) throws -> [Model] {
+  static func scan(_ root: URL, origin: String? = nil, bytes: Data? = nil) throws -> [Model] {
     let fm = FileManager.default
     var models = [Model]()
     let index = root.appendingPathComponent("models_data.json")
-    if fm.fileExists(atPath: index.path) {
-      let raw = try JSONSerialization.jsonObject(with: Data(contentsOf: index)) as? [String: Any]
+    if bytes != nil || fm.fileExists(atPath: index.path) {
+      let raw =
+        try JSONSerialization.jsonObject(with: bytes ?? Data(contentsOf: index)) as? [String: Any]
       let managed = Desktop.file.deletingLastPathComponent().appendingPathComponent("Catalogs")
       let source =
-        root.path.hasPrefix(managed.path + "/")
-        ? try? String(contentsOf: root.appendingPathComponent("source.txt"), encoding: .utf8) : nil
+        origin
+        ?? (root.path.hasPrefix(managed.path + "/")
+          ? try? String(contentsOf: root.appendingPathComponent("source.txt"), encoding: .utf8)
+          : nil)
       let storage = raw?["storageDirectory"] as? [String: String] ?? [:]
       let desc = raw?["gameDataVersionDescription"] as? String ?? ""
       let pma =
@@ -66,6 +77,7 @@ struct Model: Identifiable, Codable, Equatable {
           $0.hasPrefix("20") && $0.contains("-")
         }) ?? "") >= "2025-03-01"
       for (id, item) in raw?["data"] as? [String: [String: Any]] ?? [:] {
+        try Task.checkCancellation()
         let type = item["type"] as? String ?? "Operator"
         let dir = storage[type] ?? (type == "Enemy" ? "models_enemies" : "models")
         guard ["Operator", "Enemy"].contains(type), safeName(id), safeName(dir),
@@ -78,9 +90,28 @@ struct Model: Identifiable, Codable, Equatable {
           safeName(s)
         else { continue }
         let base = root.appendingPathComponent(dir).appendingPathComponent(id)
-        let atlas = base.appendingPathComponent(a)
-        let skeleton = base.appendingPathComponent(s)
-        let local = fm.fileExists(atPath: atlas.path) && fm.fileExists(atPath: skeleton.path)
+        let images = files[".png"] as? [String] ?? [first(".png")].compactMap { $0 }
+        var parts = [a, s] + images
+        if let prepared = first(".arkmotion") { parts.append(prepared) }
+        guard parts.allSatisfy(safeName), !images.isEmpty, parts.count <= 20 else { continue }
+        func existing(_ file: String) -> URL {
+          let named = base.appendingPathComponent(file)
+          let lower = base.appendingPathComponent(file.lowercased())
+          return !fm.fileExists(atPath: named.path) && fm.fileExists(atPath: lower.path)
+            ? lower : named
+        }
+        let atlas = existing(a)
+        let skeleton = existing(s)
+        var hash = SHA256()
+        let local = parts.allSatisfy { file in
+          let url = existing(file)
+          guard let data = try? Data(contentsOf: url, options: .mappedIfSafe),
+            OnlineLibrary.valid(data, file: file, atlas: a, skeleton: s)
+          else { return false }
+          hash.update(data: Data(String(data.count).utf8))
+          hash.update(data: data)
+          return true
+        }
         let remote =
           local
           ? nil
@@ -88,10 +119,6 @@ struct Model: Identifiable, Codable, Equatable {
             URL(string: $0)?.appendingPathComponent(dir).appendingPathComponent(id)
           }
         guard local || remote != nil else { continue }
-        let images = files[".png"] as? [String] ?? [first(".png")].compactMap { $0 }
-        var parts = [a, s] + images
-        if let prepared = first(".arkmotion") { parts.append(prepared) }
-        guard parts.allSatisfy(safeName) else { continue }
         let name = item["name"] as? String ?? id
         let skin = item["skinGroupName"] as? String ?? ""
         let tags = item["sortTags"] as? [String] ?? []
@@ -102,7 +129,8 @@ struct Model: Identifiable, Codable, Equatable {
             pma: pma, remote: remote, files: remote == nil ? nil : parts, kind: type,
             character: name,
             english: item["appellation"] as? String, rarity: stars,
-            standard: (item["skinGroupId"] as? String) == "DEFAULT"))
+            standard: (item["skinGroupId"] as? String) == "DEFAULT",
+            digest: local ? hash.finalize().description : nil))
       }
     } else {
       let entries = try fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
@@ -144,7 +172,10 @@ struct Companion: Identifiable, Codable {
   var voice: URL?
   var voiceVolume = 0.75
   var profiles: [String: SoundProfile]?
-  private var soundKey: String {
+  var note: String?
+  var multiplier: Double?
+  var strideRate: Double { min(2.5, max(0.4, multiplier ?? speed / (63 * size / 230))) }
+  var soundKey: String {
     if let character = model.character { return (model.kind ?? "Local") + "/" + character }
     return model.id
   }
@@ -161,6 +192,11 @@ struct Companion: Identifiable, Codable {
       profiles?[key] = newValue
     }
   }
+  var customized: Bool { profiles?[soundKey] != nil || voice != nil }
+  func effective(_ defaults: SoundProfile?) -> SoundProfile {
+    customized ? audio : (defaults ?? audio)
+  }
+  var title: String { note?.isEmpty == false ? note! : model.name }
   mutating func switchModel(_ item: Model?) {
     // A pre-0.2 slot may still have a single recording. Keep it with its original operator.
     if voice != nil {
@@ -173,10 +209,14 @@ struct Companion: Identifiable, Codable {
 
 }
 struct Preferences: Codable {
-  var pets = [Companion()]
+  var pets = [Companion(multiplier: 1)]
   var library: URL?
+  var librarySource: String?
+  var destination: URL?
   var fps = 30
   var onAllSpaces = true
   var openSettings = true
   var hideFullscreen: Bool?
+  var defaultAudio: SoundProfile?
+  var activeID: UUID?
 }

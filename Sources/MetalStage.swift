@@ -114,7 +114,12 @@ final class Rig {
       motion = try prepared ? Motion(file) : Motion(model: model)
       gpu.motions.setObject(motion, forKey: file as NSURL, cost: motion.cost)
     }
-    pages = try motion.pages.map { try gpu.page(model.folder.appendingPathComponent($0)) }
+    pages = try motion.pages.map { file in
+      let url = model.folder.appendingPathComponent(file)
+      return try gpu.page(
+        FileManager.default.fileExists(atPath: url.path)
+          ? url : model.folder.appendingPathComponent(file.lowercased()))
+    }
     let lines =
       (try? String(contentsOf: model.atlas, encoding: .utf8))?.components(separatedBy: .newlines)
       ?? []
