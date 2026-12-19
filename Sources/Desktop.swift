@@ -11,8 +11,36 @@ final class Actor {
   var start: CGPoint?
   var initial = CGPoint.zero
   var moved = false
-  var direction = -1.0
-  var x = 0.0
+  var travel = Patrol()
+  var position = CGPoint.zero
+  private var extra = CGSize.zero
+  private func movePanel() {
+    panel.setFrameOrigin(CGPoint(x: position.x - extra.width, y: position.y - extra.height))
+  }
+  func fit(_ extent: SIMD2<Float>) -> CGFloat {
+    // Grow only the transparent drawing surface, never the logical patrol or drag rectangle.
+    let size = config.size
+    let limit = 4096 / max(1, panel.backingScaleFactor)
+    func padding(_ factor: Float) -> CGFloat {
+      min(max(0, (limit - size) / 2), ceil(max(0, CGFloat(factor) - 1) * size / 32) * 16)
+    }
+    let margin = CGSize(width: padding(extent.x), height: padding(extent.y))
+    if margin != extra || panel.frame.width != size + 2 * margin.width {
+      extra = margin
+      panel.setFrame(
+        CGRect(
+          x: position.x - extra.width, y: position.y - extra.height,
+          width: size + 2 * extra.width, height: size + 2 * extra.height), display: false)
+    }
+    return size
+  }
+  func align(y: Double) {
+    position.y = y
+    movePanel()
+  }
+  var editing = false
+  var foot: Double { stage.rig.footInset * config.size }
+  var needsSave = false
   var last = CACurrentMediaTime()
   var idle = 0.0
   var player: AVAudioPlayer?
@@ -42,14 +70,19 @@ final class Actor {
         y: screen.minY + 10 + Double(index / 5) * 140)
     panel.setFrame(
       CGRect(origin: origin, size: CGSize(width: pet.size, height: pet.size)), display: false)
-    x = origin.x
-    stage.pressed = { [weak self] _ in
+    position = origin
+    stage.fitDesktop = { [weak self] in self?.fit($0) ?? CGFloat(pet.size) }
+    stage.pressed = { [weak self] event in
       guard let self else { return }
-      start = NSEvent.mouseLocation
-      initial = panel.frame.origin
+      travel.stop()
+      start = panel.convertPoint(toScreen: event.locationInWindow)
+      initial = position
       moved = false
     }
-    stage.dragged = { [weak self] in self?.drag() }
+    stage.dragged = { [weak self] event in
+      guard let self else { return }
+      drag(to: panel.convertPoint(toScreen: event.locationInWindow))
+    }
     stage.released = { [weak self] in self?.release() }
     stage.context = { [weak self] event in self?.menu?(event) }
   }
@@ -58,8 +91,9 @@ final class Actor {
     guard let start, !config.locked else { return }
     if hypot(p.x - start.x, p.y - start.y) > 3 { moved = true }
     guard moved else { return }
-    panel.setFrameOrigin(CGPoint(x: initial.x + p.x - start.x, y: initial.y + p.y - start.y))
-    x = panel.frame.minX
+    position = CGPoint(x: initial.x + p.x - start.x, y: initial.y + p.y - start.y)
+    movePanel()
+    travel.stop()
   }
   func release() {
     guard start != nil else { return }
@@ -67,7 +101,8 @@ final class Actor {
     idle = 0
     if moved {
       constrain()
-      save?(panel.frame.origin)
+      needsSave = true
+      save?(position)
     } else {
       interact()
     }
@@ -75,33 +110,42 @@ final class Actor {
   func interact() {
     stage.play(2, once: true)
     click?.stop()
-    if config.sound {
+    let audio = config.audio
+    if audio.click {
       click = NSSound(contentsOfFile: "/System/Library/Sounds/Pop.aiff", byReference: true)
-      click?.volume = Float(config.volume)
+      click?.volume = Float(audio.volume)
       click?.play()
     }
     player?.stop()
-    if let file = config.voice {
+    if audio.enabled, let file = audio.voices[audio.language] {
       player = try? AVAudioPlayer(contentsOf: file)
-      player?.volume = Float(config.voiceVolume)
-      player?.play()
+      player?.volume = Float(audio.voiceVolume)
+      if let player {
+        player.prepareToPlay()
+        player.play(atTime: player.deviceCurrentTime + (audio.click ? 0.12 : 0))
+      }
     }
   }
   func constrain() {
     let screen = (panel.screen ?? NSScreen.main)!.visibleFrame
-    let frame = panel.frame
-    x = max(screen.minX, min(screen.maxX - frame.width, frame.minX))
-    panel.setFrameOrigin(
-      CGPoint(x: x, y: max(screen.minY, min(screen.maxY - frame.height, frame.minY))))
+    let frame = CGRect(origin: position, size: CGSize(width: config.size, height: config.size))
+    let x = max(screen.minX, min(screen.maxX - frame.width, frame.minX))
+    position = CGPoint(
+      x: x, y: max(screen.minY - foot, min(screen.maxY - frame.height, frame.minY)))
+    movePanel()
+    travel.stop()
   }
   func apply(_ pet: Companion, allSpaces: Bool) {
-    let resize = panel.frame.width != pet.size
+    let previousSize = config.size
+    if config.lower != pet.lower || config.upper != pet.upper || config.locked != pet.locked
+      || config.snap != pet.snap || config.patrol != pet.patrol || config.height != pet.height
+    {
+      travel.stop()
+    }
     config = pet
-    if resize {
-      let old = panel.frame
-      panel.setFrame(
-        NSRect(x: old.midX - pet.size / 2, y: old.minY, width: pet.size, height: pet.size),
-        display: true)
+    if previousSize != pet.size {
+      position.x += (previousSize - pet.size) / 2
+      _ = fit(SIMD2(repeating: 1))
       constrain()
     }
     panel.alphaValue = pet.opacity
@@ -123,34 +167,35 @@ final class Actor {
     let dt = min(now - last, 0.1)
     last = now
     guard panel.isVisible else { return }
-    let walk = config.patrol && !config.locked && start == nil && !stage.interacting
-    if walk, let screen = panel.screen?.visibleFrame {
-      let travel = max(0, screen.width - panel.frame.width)
-      let lo = screen.minX + travel * config.lower
-      let hi = screen.minX + travel * config.upper
-      x += direction * dt * config.speed
-      if x <= lo {
-        x = lo
-        direction = 1
+    let active = !editing && !config.locked && start == nil && !stage.interacting
+    if active, let screen = panel.screen?.visibleFrame {
+      let next = travel.advance(position, dt: dt, pet: config, screen: screen, foot: foot)
+      if next != position {
+        position = next
+        movePanel()
       }
-      if x >= hi {
-        x = hi
-        direction = -1
+      if needsSave && travel.mode == .idle {
+        needsSave = false
+        save?(position)
       }
-      stage.mirror = direction > 0
-      panel.setFrameOrigin(NSPoint(x: x, y: panel.frame.minY))
+    }
+    let walk = active && travel.walking
+    if walk {
+      stage.mirror = travel.facing < 0
+    } else if !config.patrol || config.locked {
+      stage.mirror = config.flipped ?? false
     }
     if start == nil {
       let pass = config.passthrough || !stage.containsArt(panel.mouseLocationOutsideOfEventStream)
       if panel.ignoresMouseEvents != pass { panel.ignoresMouseEvents = pass }
     }
     guard panel.occlusionState.contains(.visible) else { return }
-    idle = walk || stage.interacting || start != nil ? 0 : idle + dt
-    if idle >= config.rest {
+    idle = stage.interacting || start != nil || editing ? 0 : idle + dt
+    if idle >= config.rest && travel.mode == .idle {
       stage.play(3, once: true)
       idle = 0
     }
-    stage.render(walking: walk)
+    stage.render(walking: walk, rate: travel.rate)
   }
 }
 
@@ -170,6 +215,9 @@ final class Desktop: NSObject, ObservableObject, NSApplicationDelegate {
   @Published var motion = 0
   var current: Companion { prefs.pets[selected] }
   var actors: [UUID: Actor] = [:]
+  var ruler: NSPanel?
+  var editingArea = CGRect.zero
+  var escapeMonitor: Any?
   var settings: NSWindow!
   var item: NSStatusItem!
   var fullscreen = false
@@ -232,7 +280,6 @@ final class Desktop: NSObject, ObservableObject, NSApplicationDelegate {
     settings.title = "ArkMates — PRTS 终端"
     settings.isReleasedWhenClosed = false
     settings.minSize = NSSize(width: 900, height: 660)
-    settings.contentView = NSHostingView(rootView: SettingsView(store: self))
     settings.center()
     for i in prefs.pets.indices {
       do { try install(i) } catch {
@@ -245,6 +292,7 @@ final class Desktop: NSObject, ObservableObject, NSApplicationDelegate {
         }
       }
     }
+    settings.contentView = NSHostingView(rootView: SettingsView(store: self))
     schedule()
     if prefs.openSettings || !message.isEmpty || !item.isVisible { openSettings() }
     #if TESTING
@@ -258,6 +306,7 @@ final class Desktop: NSObject, ObservableObject, NSApplicationDelegate {
   }
   func applicationWillTerminate(_ notification: Notification) { saveNow() }
   func applicationDidChangeScreenParameters(_ notification: Notification) {
+    endTrack()
     actors.values.forEach { $0.constrain() }
   }
   func install(_ i: Int) throws {
@@ -272,6 +321,7 @@ final class Desktop: NSObject, ObservableObject, NSApplicationDelegate {
       guard let self, let actor, let j = prefs.pets.firstIndex(where: { $0.id == p.id }) else {
         return
       }
+      endTrack()
       selected = j
       NSMenu.popUpContextMenu(makeMenu(), with: event, for: actor.stage)
     }
@@ -302,7 +352,7 @@ final class Desktop: NSObject, ObservableObject, NSApplicationDelegate {
   func saveNow() {
     var snapshot = prefs
     for i in snapshot.pets.indices {
-      snapshot.pets[i].location = actors[snapshot.pets[i].id]?.panel.frame.origin
+      snapshot.pets[i].location = actors[snapshot.pets[i].id]?.position
     }
     do {
       try FileManager.default.createDirectory(
@@ -324,8 +374,8 @@ final class Desktop: NSObject, ObservableObject, NSApplicationDelegate {
   }
   func deploy(_ model: Model) {
     let previous = current
-    prefs.pets[selected].location = actors[current.id]?.panel.frame.origin
-    prefs.pets[selected].imported = model == .example ? nil : model
+    prefs.pets[selected].location = actors[current.id]?.position
+    prefs.pets[selected].switchModel(model == .example ? nil : model)
     do {
       try install(selected)
       motion = 0
@@ -371,7 +421,13 @@ final class Desktop: NSObject, ObservableObject, NSApplicationDelegate {
     dialog.beginSheetModal(for: settings) { [weak self] result in
       guard let self, result == .OK, let url = dialog.url else { return }
       if voice {
-        prefs.pets[selected].voice = url
+        guard (try? AVAudioPlayer(contentsOf: url)) != nil else {
+          message = "无法播放这段音频，请选择兼容的音频文件。"
+          return
+        }
+        let language = current.audio.language
+        prefs.pets[selected].audio.voices[language] = url
+        prefs.pets[selected].audio.enabled = true
         update()
       } else {
         loadLibrary(url)
@@ -380,11 +436,19 @@ final class Desktop: NSObject, ObservableObject, NSApplicationDelegate {
     }
   }
   @objc func openSettings() {
+    if ruler != nil {
+      endTrack()
+      return
+    }
     NSApp.activate(ignoringOtherApps: true)
     if settings.isMiniaturized { settings.deminiaturize(nil) }
     settings.makeKeyAndOrderFront(nil)
   }
   @objc func tray() {
+    if ruler != nil {
+      endTrack()
+      return
+    }
     if NSApp.currentEvent?.type == .rightMouseUp {
       item.menu = makeMenu()
       item.button?.performClick(nil)

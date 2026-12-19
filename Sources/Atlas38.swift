@@ -40,7 +40,10 @@ struct Atlas38 {
   var pages = [String]()
   var tiles = [String: Tile]()
   init(_ url: URL) throws {
-    let lines = try String(contentsOf: url, encoding: .utf8).replacingOccurrences(
+    try self.init(text: String(contentsOf: url, encoding: .utf8))
+  }
+  init(text: String) throws {
+    let lines = text.replacingOccurrences(
       of: "\r", with: ""
     )
     .components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }

@@ -75,33 +75,33 @@ struct SettingsView: View {
     if model.remote != nil { pending = model } else { store.deploy(model) }
   }
   private func skinPicker(_ group: OperatorGroup) -> some View {
-    VStack(alignment: .leading, spacing: 14) {
-      section(group.name + "  /  服装切换")
-      ScrollView {
-        VStack(spacing: 6) {
-          ForEach(group.skins) { model in
-            Button {
-              selection = nil
-              DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { choose(model) }
-            } label: {
-              HStack {
-                VStack(alignment: .leading) {
-                  Text(model.name).font(.headline)
-                  Text(model.atlas.lastPathComponent).font(.caption).foregroundStyle(slate)
-                }
-                Spacer()
-                Text(model.id == pet.model.id ? "已部署" : (model.remote == nil ? "部署" : "云端"))
-                  .foregroundStyle(cyan)
-              }.padding(10).tile(input).contentShape(Rectangle())
-            }.buttonStyle(.plain)
-          }
-        }.padding(2)
-      }.frame(height: min(350, CGFloat(group.skins.count) * 66))
+    VStack(alignment: .leading, spacing: 12) {
       HStack {
+        section(group.name + "  /  " + String(group.skins.count) + " 套服装")
         Spacer()
-        Button("取消") { selection = nil }.keyboardShortcut(.cancelAction)
+        chip("收起") { selection = nil }
       }
-    }.padding(24).frame(width: 470).environment(\.colorScheme, .light)
+      ScrollView(.horizontal, showsIndicators: true) {
+        HStack(spacing: 8) {
+          ForEach(group.skins) { model in
+            let selected = model.id == pet.model.id
+            let title = model.name.components(separatedBy: " · ").last ?? model.name
+            Button {
+              choose(model)
+            } label: {
+              VStack(alignment: .leading, spacing: 5) {
+                Text(model.standard == true ? "默认服装" : title).font(.headline).lineLimit(1)
+                Text(selected ? "已部署" : (model.remote == nil ? "切换服装" : "云端 · 下载并部署"))
+                  .foregroundStyle(selected ? cyan : slate).font(.caption)
+              }.padding(10).frame(width: 135, alignment: .leading).tile(
+                selected ? cyan.opacity(0.06) : input, border: selected ? cyan : edge
+              )
+              .contentShape(Rectangle())
+            }.help(model.name).disabled(store.busy)
+          }
+        }.padding(.bottom, 9).background(WheelBridge())
+      }
+    }
   }
   private let pages = ["干员与素材", "行为与巡逻", "软件设置"]
   private let headings = ["OPERATOR DEPLOYMENT", "BEHAVIOR & PATROL", "SYSTEM SETTINGS"]
@@ -121,15 +121,17 @@ struct SettingsView: View {
             audio
           }
           if store.page == 1 {
-            behavior
             patrol
+            behavior
           }
           if store.page == 2 { system }
         }.padding(24)
       }.frame(maxWidth: .infinity, maxHeight: .infinity).background(GridPaper())
     }.font(.system(size: 13)).foregroundStyle(ink).buttonStyle(.plain).tint(cyan)
       .environment(\.colorScheme, .light)
-      .sheet(item: $selection) { group in skinPicker(group) }
+      .task(id: [store.prefs.library?.path ?? "", String(store.selected), filter, query]) {
+        selection = nil
+      }
       .sheet(isPresented: $online) {
         VStack(alignment: .leading, spacing: 14) {
           section("在线获取干员目录")
@@ -253,7 +255,8 @@ struct SettingsView: View {
           .system(size: 11, design: .monospaced)
         ).foregroundStyle(slate).lineLimit(1)
         HStack(spacing: 5) {
-          ForEach(0..<4, id: \.self) { i in
+          let clips = store.actors[pet.id]?.stage.rig.motion.clips ?? []
+          ForEach(clips.indices.filter { clips[$0].duration > 0 }, id: \.self) { i in
             chip(["待机", "移动", "互动", "特殊"][i], store.motion == i) {
               store.motion = i < 2 ? i : 0
               store.preview?.play(i, once: i >= 2)
@@ -318,12 +321,19 @@ struct SettingsView: View {
         Spacer()
         Text("\(shown.count) 项").foregroundStyle(slate).font(.caption)
       }
+      if let group = selection, let fresh = store.groups.first(where: { $0.id == group.id }) {
+        skinPicker(fresh)
+      }
       ScrollView {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 145), spacing: 9)], spacing: 9) {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 122), spacing: 9)], spacing: 9) {
           ForEach(shown) { group in
             let active = group.skins.contains { $0.id == pet.model.id }
             Button {
-              if group.skins.count > 1 { selection = group } else { choose(group.skins[0]) }
+              if group.skins.count > 1 {
+                selection = selection?.id == group.id ? nil : group
+              } else {
+                choose(group.skins[0])
+              }
             } label: {
               VStack(alignment: .leading, spacing: 5) {
                 HStack {
@@ -356,7 +366,7 @@ struct SettingsView: View {
           }
         }
         if shown.isEmpty { Text("没有匹配的模型").foregroundStyle(slate).padding(20) }
-      }.frame(height: store.models.count > 4 ? 260 : 78)
+      }.frame(height: store.models.count > 4 ? (selection == nil ? 248 : 160) : 78)
       if let root = store.prefs.library {
         HStack {
           Text(
@@ -398,19 +408,32 @@ struct SettingsView: View {
   }
   private var audio: some View {
     VStack(alignment: .leading, spacing: 13) {
-      section("点击音效与互动语音")
+      section("点击音效与互动语音  /  " + (pet.model.character ?? pet.model.name))
       HStack {
-        option("点击音效", store.bind(\.sound))
-        HStack {
-          Text(pet.voice?.lastPathComponent ?? "未设置互动语音").lineLimit(1)
-          Spacer()
-          chip("选择…") { store.choose(true) }
-          if pet.voice != nil { chip("移除") { store.bind(\.voice).wrappedValue = nil } }
-        }.frame(maxWidth: .infinity).padding(8).tile(input)
+        option("点击音效", store.bind(\.audio.click))
+        option("互动语音", store.bind(\.audio.enabled))
+        Spacer()
+        ForEach(["中配", "日配"], id: \.self) { lang in
+          chip(lang, pet.audio.language == lang) {
+            store.bind(\.audio.language).wrappedValue = lang
+          }
+        }
       }
       HStack {
-        slider("点击音效音量", store.bind(\.volume), 0...1)
-        slider("互动语音音量", store.bind(\.voiceVolume), 0...1)
+        let file = pet.audio.voices[pet.audio.language]
+        Text(file?.lastPathComponent ?? "尚未导入" + pet.audio.language + "音频").lineLimit(1)
+        Spacer()
+        chip("选择本地音频…") { store.choose(true) }
+        if file != nil {
+          chip("移除") {
+            store.prefs.pets[store.selected].audio.voices[pet.audio.language] = nil
+            store.update()
+          }
+        }
+      }.padding(8).tile(input)
+      HStack {
+        slider("点击音效音量", store.bind(\.audio.volume), 0...1)
+        slider("互动语音音量", store.bind(\.audio.voiceVolume), 0...1)
       }
       chip("试听点击效果") { store.actors[pet.id]?.interact() }
     }.card()
@@ -425,6 +448,10 @@ struct SettingsView: View {
       HStack {
         option("锁定位置", store.bind(\.locked))
         option("鼠标穿透", store.bind(\.passthrough))
+        option(
+          "水平翻转",
+          Binding(get: { pet.flipped ?? false }, set: { store.bind(\.flipped).wrappedValue = $0 })
+        ).disabled(pet.patrol && !pet.locked)
       }
       slider("专属待机等待时间", store.bind(\.rest), 5...300, " 秒")
       Text("开启鼠标穿透后，可从菜单栏菱形图标重新打开设置。").font(.caption).foregroundStyle(slate)
@@ -432,13 +459,30 @@ struct SettingsView: View {
   }
   private var patrol: some View {
     VStack(alignment: .leading, spacing: 12) {
-      section("桌面巡逻")
-      option("自动巡逻", store.bind(\.patrol))
-      if pet.locked { Text("位置已锁定，解锁后恢复巡逻。").foregroundStyle(slate) }
-      slider("移动速度", store.bind(\.speed), 10...180, " pt/s")
       HStack {
-        slider("左边界", store.bind(\.lower), 0...max(0.01, pet.upper - 0.05))
-        slider("右边界", store.bind(\.upper), min(0.99, pet.lower + 0.05)...1)
+        section("桌面巡逻")
+        Spacer()
+        chip("在桌面调整范围", true, cyan) { store.editTrack() }.disabled(pet.locked || !pet.visible)
+        chip("重置范围") { store.adjust(0, 1, 0) }
+      }
+      PatrolRuler(store: store, desktop: false)
+      Text("拖动两端调整范围，拖动青色线段平移。桌面编辑时可拖动高度，按 Esc 完成。").font(.caption).foregroundStyle(slate)
+      HStack {
+        option("自动巡逻", store.bind(\.patrol))
+        option(
+          "松手后回到水平线",
+          Binding(get: { pet.snap ?? true }, set: { store.bind(\.snap).wrappedValue = $0 }))
+      }
+      if pet.locked { Text("位置已锁定，解锁后恢复巡逻。").foregroundStyle(slate) }
+      HStack {
+        slider("移动速度", store.bind(\.speed), 10...180, " pt/s")
+        let maximum = max(
+          1, (store.actors[pet.id]?.panel.screen?.visibleFrame.height ?? 900) - pet.size)
+        slider(
+          "水平线高度",
+          Binding(
+            get: { min(maximum, pet.height ?? 0) }, set: { store.bind(\.height).wrappedValue = $0 }),
+          0...maximum, " pt")
       }
     }.card()
   }
@@ -490,4 +534,36 @@ struct SettingsView: View {
       }
     }.card()
   }
+}
+
+// Keep trackpad gestures native. A conventional vertical wheel moves only the outfit row.
+private struct WheelBridge: NSViewRepresentable {
+  final class WheelView: NSView {
+    var monitor: Any?
+    override func viewDidMoveToWindow() {
+      super.viewDidMoveToWindow()
+      if let monitor {
+        NSEvent.removeMonitor(monitor)
+        self.monitor = nil
+      }
+      guard window != nil else { return }
+      monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+        guard let self, let window = self.window, event.window === window,
+          !event.hasPreciseScrollingDeltas, event.scrollingDeltaY != 0,
+          self.visibleRect.contains(self.convert(event.locationInWindow, from: nil)),
+          let scroller = self.enclosingScrollView, let doc = scroller.documentView
+        else { return event }
+        let clip = scroller.contentView
+        let maxX = doc.frame.width - clip.bounds.width
+        guard maxX > 0 else { return event }
+        let x = min(maxX, max(0, clip.bounds.minX - event.scrollingDeltaY * 45))
+        clip.scroll(to: CGPoint(x: x, y: clip.bounds.minY))
+        scroller.reflectScrolledClipView(clip)
+        return nil
+      }
+    }
+    deinit { if let monitor { NSEvent.removeMonitor(monitor) } }
+  }
+  func makeNSView(context: Context) -> WheelView { WheelView() }
+  func updateNSView(_ view: WheelView, context: Context) {}
 }

@@ -101,6 +101,7 @@ final class Rig {
   var premultiplied: [UInt32]
   let center: SIMD2<Float>
   let span: Float
+  let footInset: Double
   var time: Float = 0
   var kind = 0
   init(_ model: Model, _ gpu: GPU) throws {
@@ -133,6 +134,7 @@ final class Rig {
     }
     center = (lo + hi) / 2
     span = max(hi.x - lo.x, hi.y - lo.y) * 1.15
+    footInset = Double(0.5 - (hi.y - lo.y) / (2 * span))
     guard span.isFinite && span > 0 else { throw PetError("模型大小无效") }
   }
   @discardableResult func play(_ index: Int) -> Float {
@@ -143,7 +145,10 @@ final class Rig {
   func step(_ delta: Float) -> Pose {
     let clip = motion.clips[kind]
     time = (time + delta).truncatingRemainder(dividingBy: clip.duration)
-    if let rig = motion.skeleton { return rig.pose(kind, time) }
+    if let rig = motion.skeleton {
+      let frame = rig.pose(kind, time)
+      return frame.count == 0 ? motion.clips[0].frames[0] : frame
+    }
     let position = time / clip.duration * Float(clip.frames.count)
     let i = min(clip.frames.count - 1, Int(position))
     let a = clip.frames[i]
@@ -167,17 +172,21 @@ final class Stage: MTKView {
   var rig: Rig
   var mirror = false
   var frameData = Pose()
+  var fitDesktop: ((SIMD2<Float>) -> CGFloat)?
+  private var extent = SIMD2<Float>(repeating: 1)
+  private var desktopSize: CGFloat?
+
   var transform = SIMD4<Float>()
   var last = CACurrentMediaTime()
   private var action = -1
   private var remaining: Double = 0
   var interacting: Bool { remaining > 0 }
   var pressed: ((NSEvent) -> Void)?
-  var dragged: (() -> Void)?
+  var dragged: ((NSEvent) -> Void)?
   var released: (() -> Void)?
   var context: ((NSEvent) -> Void)?
   override func mouseDown(with event: NSEvent) { pressed?(event) }
-  override func mouseDragged(with event: NSEvent) { dragged?() }
+  override func mouseDragged(with event: NSEvent) { dragged?(event) }
   override func mouseUp(with event: NSEvent) { released?() }
   override func rightMouseDown(with event: NSEvent) { context?(event) }
   override var acceptsFirstResponder: Bool { true }
@@ -196,17 +205,21 @@ final class Stage: MTKView {
   required init(coder: NSCoder) { fatalError() }
   func play(_ kind: Int, once: Bool = false) {
     if action == kind && !once { return }
+    extent = SIMD2(repeating: 1)
     let duration = rig.play(kind)
     action = kind
     remaining = once ? Double(duration) : 0
   }
-  func render(walking: Bool) {
+  func render(walking: Bool, rate: Double = 1) {
     let now = CACurrentMediaTime()
     let dt = min(now - last, 0.1)
     last = now
     remaining -= dt
     if !interacting { play(walking ? 1 : 0) }
-    frameData = rig.step(Float(dt))
+    frameData = rig.step(Float(dt * (rig.kind == 1 ? rate : 1)))
+    let required = frameData.extent(center: rig.center, span: rig.span)
+    extent = simd_max(extent, required)
+    desktopSize = fitDesktop?(extent)
     draw()
   }
   override func draw(_ dirtyRect: NSRect) {
@@ -218,7 +231,10 @@ final class Stage: MTKView {
       let drawable = currentDrawable,
       let encoder = command.makeRenderCommandEncoder(descriptor: pass)
     else { return }
-    let zoom = 2 / rig.span * Float(min(bounds.width, bounds.height))
+    let size =
+      desktopSize.map { Float($0) }
+      ?? min(Float(bounds.width) / extent.x, Float(bounds.height) / extent.y)
+    let zoom = 2 / rig.span * size
     transform = SIMD4(
       rig.center.x, rig.center.y, (mirror ? -zoom : zoom) / Float(bounds.width),
       zoom / Float(bounds.height))

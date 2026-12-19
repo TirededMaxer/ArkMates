@@ -142,8 +142,8 @@ final class Skeleton38 {
   var joints = [Joint38](), slots = [Slot38](), constraints = [Constraint38]()
   var actions = [Action38?]()
   let names: [String]
-  init(_ model: Model) throws {
-    atlas = try Atlas38(model.atlas)
+  convenience init(_ model: Model) throws {
+    let atlas = try Atlas38(model.atlas)
     let binary = try model.validate()
     let bytes = try Data(contentsOf: model.skeleton)
     let raw: Fields
@@ -155,6 +155,10 @@ final class Skeleton38 {
       }
       raw = doc
     }
+    try self.init(atlas: atlas, raw: raw)
+  }
+  init(atlas: Atlas38, raw: Fields) throws {
+    self.atlas = atlas
     var boneIDs = [String: Int]()
     var slotIDs = [String: Int]()
     var constraintIDs = [String: Int]()

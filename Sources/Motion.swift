@@ -1,4 +1,5 @@
 import Foundation
+import simd
 
 // Shared layout with the Metal vertex shader and earlier .arkmotion files.
 struct AMVertex {
@@ -13,6 +14,16 @@ struct Pose {
   var vertices: [AMVertex] = []
   var batches: [AMBatch] = []
   var count: Int { vertices.count }
+
+  // Size relative to the idle canvas. Anchor to the idle center even for asymmetric effects.
+  func extent(center: SIMD2<Float>, span: Float) -> SIMD2<Float> {
+    var radius = SIMD2<Float>.zero
+    for v in vertices where v.a > 0 {
+      let offset = SIMD2(v.x, v.y) - center
+      radius = simd_max(radius, SIMD2(abs(offset.x), abs(offset.y)))
+    }
+    return radius * (2 / span)
+  }
 }
 
 struct Clip {

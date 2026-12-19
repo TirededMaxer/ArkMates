@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import ImageIO
 
 enum OnlineLibrary {
   static let upstream = "https://raw.githubusercontent.com/isHarryh/Ark-Models/main/"
@@ -10,8 +11,14 @@ enum OnlineLibrary {
     guard url.scheme == "https", url.host != nil, url.user == nil, url.password == nil else {
       throw PetError("请使用 HTTPS 地址")
     }
-    let (local, response) = try await session.download(
-      for: URLRequest(url: url, timeoutInterval: 30))
+    let request = URLRequest(url: url, timeoutInterval: 30)
+    let (local, response): (URL, URLResponse)
+    do {
+      (local, response) = try await session.download(for: request)
+    } catch let error as URLError where [.timedOut, .networkConnectionLost].contains(error.code) {
+      try Task.checkCancellation()
+      (local, response) = try await session.download(for: request)
+    }
     defer { try? FileManager.default.removeItem(at: local) }
     guard (response as? HTTPURLResponse)?.statusCode == 200, response.url?.scheme == "https",
       let size = try local.resourceValues(forKeys: [.fileSizeKey]).fileSize,
@@ -55,9 +62,16 @@ enum OnlineLibrary {
     var check = m
     check.atlas = temp.appendingPathComponent(m.atlas.lastPathComponent)
     check.skeleton = temp.appendingPathComponent(m.skeleton.lastPathComponent)
-    _ = try check.validate()
     let ready = check.atlas.deletingPathExtension().appendingPathExtension("arkmotion")
-    if fm.fileExists(atPath: ready.path) { _ = try Motion(ready) }
+    let motion = try fm.fileExists(atPath: ready.path) ? Motion(ready) : Motion(model: check)
+    for page in motion.pages {
+      guard files.contains(page),
+        let image = CGImageSourceCreateWithURL(temp.appendingPathComponent(page) as CFURL, nil),
+        CGImageSourceCreateImageAtIndex(image, 0, nil) != nil
+      else {
+        throw PetError("模型贴图缺失或损坏 · " + page)
+      }
+    }
     try fm.moveItem(at: temp, to: m.folder)
   }
 }

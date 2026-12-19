@@ -23,6 +23,15 @@ extension Desktop {
     expect(stage.containsArt(CGPoint(x: 115, y: 115)), "opaque body hit")
     expect(!stage.containsArt(CGPoint(x: 1, y: 1)), "transparent corner passes through")
     expect(preview?.frameData.count ?? 0 > 0, "SwiftUI preview rendered")
+    let center = CGPoint(x: panel.frame.midX, y: panel.frame.midY)
+    let logical = actor.position
+    _ = actor.fit(SIMD2(2.46, 1.51))
+    expect(
+      panel.frame.width > 2.46 * current.size && panel.frame.height > 1.51 * current.size
+        && abs(panel.frame.midX - center.x) < 1 && abs(panel.frame.midY - center.y) < 1
+        && actor.position == logical, "large effects preserve feet and drag origin")
+    _ = actor.fit(SIMD2(repeating: 1))
+    expect(panel.frame.width == current.size, "restore idle canvas")
     let rig = stage.rig
     expect(
       rig.motion.skeleton != nil
@@ -68,10 +77,70 @@ extension Desktop {
     expect(panel.frame.origin == dragged, "locked drag")
     actor.start = nil
     lock()
+    adjust(0.2, 0.48, 0)
     bind(\.patrol).wrappedValue = true
+    let release = actor.position
     actor.last -= 0.1
     actor.tick()
-    expect(panel.frame.minX != dragged.x, "patrol movement")
+    expect(
+      actor.travel.mode == .falling && actor.position.y < release.y
+        && actor.position.x == release.x, "drop before returning")
+    for _ in 0..<12 where actor.travel.mode == .falling {
+      actor.last -= 0.1
+      actor.tick()
+    }
+    let line = panel.screen!.visibleFrame.minY - actor.foot
+    expect(
+      abs(actor.position.y - line) < 0.1 && actor.travel.mode == .returning, "land on the baseline")
+    expect(
+      abs(actor.travel.rate - 1.35) < 0.001 && actor.position.x < release.x
+        && actor.position.x > release.x - 20, "walk back without teleporting")
+    for _ in 0..<400 where actor.travel.mode != .idle {
+      actor.last -= 0.1
+      actor.tick()
+    }
+    let screen = panel.screen!.visibleFrame
+    let edge = screen.minX + (screen.width - current.size) * 0.48
+    expect(
+      actor.position.x <= edge && actor.position.x > edge - 26 && actor.travel.mode == .idle,
+      "stop inside track")
+    adjust(0.2, 0.48, 120)
+    actor.last -= 0.1
+    actor.tick()
+    expect(actor.position.y > line && actor.position.y < line + 120, "rise smoothly from below")
+    editTrack()
+    adjust(0.15, 0.6, 48)
+    expect(
+      ruler?.isVisible == true && actor.editing && abs(actor.position.y - line - 48) < 0.01,
+      "live desktop ruler height")
+    let fixed = actor.position
+    actor.tick()
+    expect(actor.position == fixed, "pause during track editing")
+    endTrack()
+    expect(!actor.editing && ruler == nil && escapeMonitor == nil, "dismiss desktop ruler")
+    var slot = Companion()
+    var skin = Model.example
+    skin.character = "Sample A"
+    slot.switchModel(skin)
+    slot.audio.click = false
+    slot.audio.language = "日配"
+    slot.audio.voices["日配"] = URL(fileURLWithPath: "/System/Library/Sounds/Pop.aiff")
+    skin.name = "Sample A 2"
+    slot.switchModel(skin)
+    expect(
+      slot.audio.language == "日配" && slot.audio.voices["日配"] != nil && !slot.audio.click,
+      "preserve audio when changing costumes")
+    skin.character = "Sample B"
+    slot.switchModel(skin)
+    expect(slot.audio.click && slot.audio.voices.isEmpty, "independent operator voices")
+    skin.character = "Sample A"
+    slot.switchModel(skin)
+    expect(slot.audio.language == "日配" && !slot.audio.click, "restore previous operator voice")
+    let before = actor.position
+
+    actor.last -= 0.1
+    actor.tick()
+    expect(abs(actor.position.x - before.x) > 0 && actor.travel.walking, "patrol movement")
     bind(\.passthrough).wrappedValue = true
     actor.tick()
     expect(panel.ignoresMouseEvents, "click-through")

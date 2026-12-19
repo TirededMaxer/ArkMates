@@ -122,17 +122,55 @@ struct Model: Identifiable, Codable, Equatable {
   }
 }
 
+struct SoundProfile: Codable {
+  var click = true
+  var volume = 0.45
+  var enabled = true
+  var language = "中配"
+  var voices: [String: URL] = [:]
+  var voiceVolume = 0.75
+}
+
 struct Companion: Identifiable, Codable {
   var id = UUID()
   var imported: Model?
   var model: Model { imported ?? .example }
   var location: CGPoint?
-  var size = 230.0, opacity = 1.0, speed = 45.0, rest = 30.0
-  var patrol = false, locked = false, passthrough = false, visible = true
+  var size = 230.0, opacity = 1.0, speed = 63.0, rest = 30.0
+  var patrol = true, locked = false, passthrough = false, visible = true
+  var snap: Bool?, flipped: Bool?, height: Double?
   var lower = 0.0, upper = 1.0
   var sound = true, volume = 0.45
   var voice: URL?
   var voiceVolume = 0.75
+  var profiles: [String: SoundProfile]?
+  private var soundKey: String {
+    if let character = model.character { return (model.kind ?? "Local") + "/" + character }
+    return model.id
+  }
+  var audio: SoundProfile {
+    get {
+      profiles?[soundKey]
+        ?? SoundProfile(
+          click: sound, volume: volume, voices: voice.map { ["中配": $0] } ?? [:],
+          voiceVolume: voiceVolume)
+    }
+    set {
+      if profiles == nil { profiles = [:] }
+      let key = soundKey
+      profiles?[key] = newValue
+    }
+  }
+  mutating func switchModel(_ item: Model?) {
+    // A pre-0.2 slot may still have a single recording. Keep it with its original operator.
+    if voice != nil {
+      let old = audio
+      audio = old
+      voice = nil
+    }
+    imported = item
+  }
+
 }
 struct Preferences: Codable {
   var pets = [Companion()]
