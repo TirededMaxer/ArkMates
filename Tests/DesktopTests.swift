@@ -24,6 +24,16 @@ extension Desktop {
     expect(!stage.containsArt(CGPoint(x: 1, y: 1)), "transparent corner passes through")
     expect(preview?.frameData.count ?? 0 > 0, "SwiftUI preview rendered")
     let rig = stage.rig
+    expect(
+      rig.motion.skeleton != nil
+        && !FileManager.default.fileExists(
+          atPath: Model.example.folder.appendingPathComponent("Mochi.arkmotion").path),
+      "built-in example uses raw JSON")
+    if let assets = ProcessInfo.processInfo.environment["ARK_TEST_SAMPLES"] {
+      do { try testPairs(URL(fileURLWithPath: assets)) } catch {
+        expect(false, error.localizedDescription)
+      }
+    }
     for kind in 0...3 {
       let duration = rig.play(kind)
       let first = rig.step(0.15)
@@ -96,7 +106,14 @@ extension Desktop {
       let indexed = try Model.scan(fixture)
       expect(indexed.count == 1 && indexed[0].name == "Test", "indexed catalog")
       let binary = try Rig(indexed[0], gpu)
-      expect(binary.step(0.25).count == 6, "binary skeleton converted and decoded")
+      expect(binary.step(0.25).count == 6, "raw binary skeleton played without a converter")
+      let bytes = try Data(contentsOf: indexed[0].skeleton)
+      for n in [0, 1, 8, bytes.count / 2, bytes.count - 1] {
+        if (try? Binary38(bytes.prefix(n)).read()) != nil {
+          expect(false, "partial binary accepted")
+        }
+      }
+      expect(true, "truncated skeleton rejected without crashing")
       let temp = fixture.appendingPathComponent("broken.arkmotion")
       try Data("ARKM0001".utf8).write(to: temp)
       expect((try? Motion(temp)) == nil, "truncated motion rejected")
@@ -110,7 +127,8 @@ extension Desktop {
       let standalone = try Model.scan(raw)[0]
       let converted = try Rig(standalone, gpu)
       expect(
-        converted.step(0.3).count == rig.step(0.3).count, "JSON skeleton converted and decoded")
+        converted.step(0.3).count == rig.step(0.3).count,
+        "raw JSON skeleton played without a converter")
       deploy(models[0])
       expect(
         current.imported != nil && actors[current.id] !== actor, "reload from external catalog")
@@ -153,7 +171,27 @@ extension Desktop {
         let stage = actors[current.id]!.stage
         stage.render(walking: false)
         guard stage.frameData.count > 0 && stage.transform.z != 0 else { exit(6) }
-        print("PASS HTTPS catalog, download, deploy and render")
+        guard current.model.skeleton.lastPathComponent == "Mochi#1.skel",
+          stage.rig.motion.skeleton != nil
+        else { exit(8) }
+        for kind in 0...3 {
+          let length = stage.rig.play(kind)
+          let a = stage.rig.step(0).vertices.map { $0.y }
+          let b = stage.rig.step(length / 5).vertices.map { $0.y }
+          guard length > 0, !a.isEmpty, a != b else { exit(9) }
+        }
+        saveNow()
+        do {
+          let saved = try JSONDecoder().decode(Preferences.self, from: Data(contentsOf: Self.file))
+          gpu.motions.removeAllObjects()
+          gpu.cache.removeAllObjects()
+          let reloaded = try Rig(saved.pets[selected].model, gpu)
+          guard reloaded.motion.skeleton != nil, reloaded.step(0.3).count > 0 else { exit(10) }
+        } catch {
+          fputs(error.localizedDescription, stderr)
+          exit(11)
+        }
+        print("PASS HTTPS raw #1.skel download, deployment, four actions and uncached reload")
         NSApp.terminate(nil)
       }
     } else {

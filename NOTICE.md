@@ -4,6 +4,6 @@ Independent native adaptation of [ArkMates](https://github.com/ShangGuanPeiYin/A
 
 The macOS window and scheduling approach was informed by TirededMaxer/BongoCat. No BongoCat source, Cubism files or model artwork is included.
 
-Spine C++ 3.8 is a separate build dependency of Esoteric Software LLC. Its license is not GPL. The separate local offline converter build downloads pinned sources. Its installer retains the license alongside the tool. The macOS player only reads prepared motion files and textures. See [Spine Runtimes License](https://esotericsoftware.com/spine-runtimes-license) and the [Editor agreement](https://esotericsoftware.com/spine-editor-license) before integration or distribution. This repository grants no third-party licenses. No Spine Runtimes binary is distributed in the macOS player.
+The Swift player reads a subset of the Spine 3.8 data formats independently. It does not include the Spine Runtimes or an external converter. Format references are the [binary](https://esotericsoftware.com/spine-binary-format), [JSON](https://esotericsoftware.com/spine-json-format) and [atlas](https://esotericsoftware.com/spine-atlas-format) specifications. Spine is a trademark of Esoteric Software LLC. No rights to third-party software or artwork are granted here.
 
 The bundled example is original procedural artwork. External models, artwork and audio remain with their respective owners. Import only material you have permission to use.

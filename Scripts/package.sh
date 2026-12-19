@@ -7,7 +7,9 @@ version=$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.pli
 arch=$(lipo -archs "$exe")
 package="ArkMates-$version-macos-$arch.zip"
 codesign --verify --deep --strict "$app"
-if nm "$exe" | grep -E '(_amOpen|_amStep|__ZN5spine)' >/dev/null; then
+if nm "$exe" | grep -E '(_amOpen|_amStep|__ZN5spine)' >/dev/null ||
+   strings "$exe" | grep -F 'arkmates-export' >/dev/null ||
+   find "$app" -name '*.arkmotion' -o -name 'arkmates-export' | grep . >/dev/null; then
   echo "Unexpected converter linkage" >&2
   exit 1
 fi

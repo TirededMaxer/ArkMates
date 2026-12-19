@@ -4,7 +4,7 @@ import Foundation
 enum OnlineLibrary {
   static let upstream = "https://raw.githubusercontent.com/isHarryh/Ark-Models/main/"
   static let example =
-    "https://raw.githubusercontent.com/TirededMaxer/ArkMates/ab02496d6731cd6f0d74a581c9bbae5941aba3c4/Examples/"
+    "https://raw.githubusercontent.com/TirededMaxer/ArkMates/8fe50b5664f4c142af0ff5467c12db64664ac5b8/Examples/"
   static let session = URLSession(configuration: .ephemeral)
   static func download(_ url: URL, limit: Int) async throws -> Data {
     guard url.scheme == "https", url.host != nil, url.user == nil, url.password == nil else {

@@ -104,11 +104,13 @@ final class Rig {
   var time: Float = 0
   var kind = 0
   init(_ model: Model, _ gpu: GPU) throws {
-    let file = try model.playbackFile()
+    let baked = model.atlas.deletingPathExtension().appendingPathExtension("arkmotion")
+    let prepared = FileManager.default.fileExists(atPath: baked.path)
+    let file = prepared ? baked : model.skeleton
     if let existing = gpu.motions.object(forKey: file as NSURL) {
       motion = existing
     } else {
-      motion = try Motion(file)
+      motion = try prepared ? Motion(file) : Motion(model: model)
       gpu.motions.setObject(motion, forKey: file as NSURL, cost: motion.cost)
     }
     pages = try motion.pages.map { try gpu.page(model.folder.appendingPathComponent($0)) }
@@ -135,12 +137,13 @@ final class Rig {
   }
   @discardableResult func play(_ index: Int) -> Float {
     time = 0
-    kind = motion.clips[index].frames.isEmpty ? 0 : index
+    kind = motion.clips[index].duration > 0 ? index : 0
     return motion.clips[index].duration
   }
   func step(_ delta: Float) -> Pose {
     let clip = motion.clips[kind]
     time = (time + delta).truncatingRemainder(dividingBy: clip.duration)
+    if let rig = motion.skeleton { return rig.pose(kind, time) }
     let position = time / clip.duration * Float(clip.frames.count)
     let i = min(clip.frames.count - 1, Int(position))
     let a = clip.frames[i]

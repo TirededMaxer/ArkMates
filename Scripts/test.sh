@@ -9,6 +9,6 @@ trap 'rm -rf "$app" "$HOME/Library/Application Support/$id" "$HOME/Library/Cache
 ditto dist/ArkMates.app "$app"
 plutil -replace CFBundleIdentifier -string "$id" "$app/Contents/Info.plist"
 export CLANG_MODULE_CACHE_PATH="$PWD/.build/modules"
-swiftc -swift-version 5 -O -D TESTING -import-objc-header Bridge/Spine.h Sources/*.swift Tests/*.swift -o "$app/Contents/MacOS/ArkMates"
+swiftc -swift-version 5 -O -D TESTING Sources/*.swift Tests/*.swift -o "$app/Contents/MacOS/ArkMates"
 codesign --force -s - "$app"
 "$app/Contents/MacOS/ArkMates"

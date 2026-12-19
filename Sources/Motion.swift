@@ -1,5 +1,13 @@
-import CryptoKit
 import Foundation
+
+// Shared layout with the Metal vertex shader and earlier .arkmotion files.
+struct AMVertex {
+  var x: Float = 0, y: Float = 0, u: Float = 0, v: Float = 0, r: Float = 0, g: Float = 0,
+    b: Float = 0, a: Float = 0
+}
+struct AMBatch {
+  var page: Int32 = 0, blend: Int32 = 0, first: Int32 = 0, count: Int32 = 0
+}
 
 struct Pose {
   var vertices: [AMVertex] = []
@@ -17,6 +25,18 @@ final class Motion {
   var pages: [String] = []
   var clips: [Clip] = []
   private(set) var cost = 0
+  private(set) var skeleton: Skeleton38?
+  init(model: Model) throws {
+    let rig = try Skeleton38(model)
+    skeleton = rig
+    pages = rig.atlas.pages
+    cost = ((try? model.skeleton.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) * 8
+    for (index, action) in rig.actions.enumerated() {
+      let first = index == 0 ? rig.pose(0, 0) : Pose()
+      clips.append(Clip(duration: action?.duration ?? 0, frames: index == 0 ? [first] : []))
+    }
+    guard clips[0].frames[0].count > 0 else { throw PetError("模型的待机动作没有可绘制的图层") }
+  }
   init(_ url: URL) throws {
     let data = try Data(contentsOf: url, options: .mappedIfSafe)
     let invalid = PetError("动作文件已损坏或版本不匹配")
@@ -68,47 +88,5 @@ final class Motion {
     guard offset == data.count, !pages.isEmpty, clips[0].frames.first?.count ?? 0 > 0 else {
       throw invalid
     }
-  }
-}
-
-extension Model {
-  func playbackFile() throws -> URL {
-    let file = atlas.deletingPathExtension().appendingPathExtension("arkmotion")
-    if FileManager.default.fileExists(atPath: file.path) { return file }
-    let binary = try validate()
-    let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-      .appendingPathComponent(Bundle.main.bundleIdentifier!)
-    var hash = SHA256()
-    hash.update(data: try Data(contentsOf: atlas))
-    hash.update(data: try Data(contentsOf: skeleton))
-    let cache = dir.appendingPathComponent(
-      hash.finalize().map { String(format: "%02x", $0) }.joined() + ".arkmotion")
-    if FileManager.default.fileExists(atPath: cache.path) { return cache }
-    #if TESTING
-      let tool = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-        .appendingPathComponent(".build/arkmates-export")
-    #else
-      let tool = Desktop.file.deletingLastPathComponent().appendingPathComponent(
-        "Tools/arkmates-export")
-    #endif
-    guard FileManager.default.isExecutableFile(atPath: tool.path) else {
-      throw PetError("原始 Spine 文件需要本地转换工具。请按项目 README 安装，或导入带 .arkmotion 文件的目录。")
-    }
-    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-    let temp = dir.appendingPathComponent(UUID().uuidString)
-    defer { try? FileManager.default.removeItem(at: temp) }
-    let lines = try String(contentsOf: atlas, encoding: .utf8).components(separatedBy: .newlines)
-    let normalized = dir.appendingPathComponent(UUID().uuidString + ".atlas")
-    defer { try? FileManager.default.removeItem(at: normalized) }
-    try lines.filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("pma:") }
-      .joined(separator: "\n").write(to: normalized, atomically: true, encoding: .utf8)
-    let process = Process()
-    process.executableURL = tool
-    process.arguments = [normalized.path, skeleton.path, binary ? "binary" : "json", temp.path]
-    try process.run()
-    process.waitUntilExit()
-    guard process.terminationStatus == 0 else { throw PetError("转换失败，请检查图集、骨骼版本和文件完整性。") }
-    try FileManager.default.moveItem(at: temp, to: cache)
-    return cache
   }
 }

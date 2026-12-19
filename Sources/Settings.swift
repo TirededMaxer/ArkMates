@@ -107,7 +107,7 @@ struct SettingsView: View {
   private let headings = ["OPERATOR DEPLOYMENT", "BEHAVIOR & PATROL", "SYSTEM SETTINGS"]
   private let titles = ["干员部署与素材管理", "桌面显示与巡逻", "软件设置"]
   private let subtitles = [
-    "选择角色或服装，左侧预览动作。原始 Spine 3.8 素材需先安装本地转换工具。", "每只桌宠可单独设置位置、动作和活动范围。", "管理窗口行为、动画帧率和启动偏好。",
+    "选择角色或服装，左侧预览动作。支持直接加载 Spine 3.8 素材。", "每只桌宠可单独设置位置、动作和活动范围。", "管理窗口行为、动画帧率和启动偏好。",
   ]
   var body: some View {
     HStack(spacing: 0) {
@@ -133,7 +133,7 @@ struct SettingsView: View {
       .sheet(isPresented: $online) {
         VStack(alignment: .leading, spacing: 14) {
           section("在线获取干员目录")
-          Text("默认读取原版使用的 Ark-Models 索引，仅载入角色和服装目录。部署原始模型需另装本地转换工具。请只使用获授权的素材。").fixedSize(
+          Text("默认读取原版使用的 Ark-Models 索引，仅载入角色和服装目录。选定服装后再下载模型。请只使用获授权的素材。").fixedSize(
             horizontal: false, vertical: true)
           TextField("HTTPS 素材库根目录", text: $source).textFieldStyle(.roundedBorder)
           HStack {
@@ -480,24 +480,8 @@ struct SettingsView: View {
           }
         }
       }.padding(12).tile(input)
-      HStack {
-        Text("Spine 3.8 本地转换工具")
-        Spacer()
-        if FileManager.default.isExecutableFile(
-          atPath: Desktop.file.deletingLastPathComponent().appendingPathComponent(
-            "Tools/arkmates-export"
-          ).path)
-        {
-          Text("已安装").foregroundStyle(Color(rgb: 0x0d9488))
-        } else {
-          Text("未安装").foregroundStyle(slate)
-          Link(
-            "查看安装说明 ↗", destination: URL(string: "https://github.com/TirededMaxer/ArkMates#readme")!
-          ).foregroundStyle(cyan)
-        }
-      }.padding(12).tile(input)
       Divider()
-      Text("ArkMates  /  macOS  ·  0.1.0").font(.system(size: 12, design: .monospaced))
+      Text("ArkMates  /  macOS  ·  0.2.0").font(.system(size: 12, design: .monospaced))
         .foregroundStyle(slate)
       HStack {
         chip("显示全部桌宠") { store.showAll() }
