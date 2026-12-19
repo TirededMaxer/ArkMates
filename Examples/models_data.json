@@ -4,10 +4,15 @@
       "name": "糯米",
       "skinGroupName": "晚霞",
       "assetList": {
-        ".atlas": ["Mochi.atlas"],
-        ".json": ["Mochi.json"],
-        ".png": ["Mochi.png"],
-        ".arkmotion": ["Mochi.arkmotion"]
+        ".atlas": [
+          "Mochi.atlas"
+        ],
+        ".png": [
+          "Mochi.png"
+        ],
+        ".skel": [
+          "Mochi#1.skel"
+        ]
       }
     }
   }
