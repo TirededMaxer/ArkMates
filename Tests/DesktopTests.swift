@@ -2,7 +2,15 @@ import AppKit
 import MetalKit
 
 extension Desktop {
-  func testDesktop() {
+  func testDesktop(attempt: Int = 0) {
+    // A cold launch can finish the first SwiftUI layout after the desktop frame.
+    // Wait for both real render paths, retaining the assertions and a bounded timeout.
+    if attempt < 50 && (preview?.transform.z ?? 0) == 0 {
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+        self.testDesktop(attempt: attempt + 1)
+      }
+      return
+    }
     var checks = 0
     func expect(_ value: Bool, _ reason: String) {
       guard value else {
@@ -19,10 +27,15 @@ extension Desktop {
     let stage = actor.stage
     expect(
       panel.isVisible && !panel.isOpaque && !panel.canBecomeKey, "nonactivating transparent panel")
-    expect(stage.frameData.count > 0 && stage.transform.z != 0, "Metal presented animated geometry")
+    expect(stage.frameData.count > 0 && stage.transform.z != 0, "Metal encoded animated geometry")
+    expect(
+      stage.layer?.contentsScale == panel.backingScaleFactor && panel.backingScaleFactor > 0,
+      "standalone Metal layer has a valid screen scale")
     expect(stage.containsArt(CGPoint(x: 115, y: 115)), "opaque body hit")
     expect(!stage.containsArt(CGPoint(x: 1, y: 1)), "transparent corner passes through")
-    expect(preview?.frameData.count ?? 0 > 0, "SwiftUI preview rendered")
+    expect(
+      (preview?.frameData.count ?? 0) > 0 && (preview?.transform.z ?? 0) != 0,
+      "SwiftUI preview encoded a frame")
     let center = CGPoint(x: panel.frame.midX, y: panel.frame.midY)
     let logical = actor.position
     _ = actor.fit(SIMD2(2.46, 1.51))
@@ -32,6 +45,9 @@ extension Desktop {
         && actor.position == logical, "large effects preserve feet and drag origin")
     _ = actor.fit(SIMD2(repeating: 1))
     expect(panel.frame.width == current.size, "restore idle canvas")
+    expect(
+      stage.layer?.contentsScale == panel.backingScaleFactor,
+      "desktop scale survives special-effect canvas resize")
     let rig = stage.rig
     expect(
       rig.motion.skeleton != nil

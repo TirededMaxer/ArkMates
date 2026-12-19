@@ -198,9 +198,24 @@ final class Stage: MTKView {
     super.init(frame: CGRect(x: 0, y: 0, width: 220, height: 220), device: gpu.device)
     isPaused = true
     enableSetNeedsDisplay = false
+    wantsLayer = true
     layer?.isOpaque = false
     clearColor = MTLClearColorMake(0, 0, 0, 0)
     colorPixelFormat = .bgra8Unorm
+  }
+  override func viewDidMoveToWindow() {
+    super.viewDidMoveToWindow()
+    updateScale()
+  }
+  override func viewDidChangeBackingProperties() {
+    super.viewDidChangeBackingProperties()
+    updateScale()
+  }
+  // Standalone transparent panels can start with a zero CAMetalLayer scale even
+  // when the drawable size is correct. Keep the compositor in sync with the window.
+  private func updateScale() {
+    guard let window else { return }
+    layer?.contentsScale = max(1, window.backingScaleFactor)
   }
   required init(coder: NSCoder) { fatalError() }
   func play(_ kind: Int, once: Bool = false) {
