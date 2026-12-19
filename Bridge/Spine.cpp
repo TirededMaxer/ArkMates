@@ -98,7 +98,7 @@ AMRig *amOpen(const char *atlasPath, const char *path, int binary) {
     if (!rig->data || !rig->data->getAnimations().size()) return nullptr;
     rig->skeleton.reset(new Skeleton(rig->data.get()));
     rig->mixes.reset(new AnimationStateData(rig->data.get()));
-    rig->mixes->setDefaultMix(0.12f);
+    rig->mixes->setDefaultMix(0.0f);
     rig->state.reset(new AnimationState(rig->mixes.get()));
     rig->motions[0] = rig->find({"relax","idle","default","stand"});
     if (!rig->motions[0]) rig->motions[0] = rig->data->getAnimations()[0];

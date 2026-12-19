@@ -57,7 +57,7 @@ struct SettingsView:View {
     private let pages = ["干员与素材","行为与巡逻","软件设置"]
     private let headings = ["OPERATOR DEPLOYMENT","BEHAVIOR & PATROL","SYSTEM SETTINGS"]
     private let titles = ["干员部署与素材管理","桌面显示与巡逻","软件设置"]
-    private let subtitles = ["选择角色或服装，左侧预览动作。支持本地 Spine 3.8 素材。","每只桌宠可单独设置位置、动作和活动范围。","管理窗口行为、动画帧率和启动偏好。"]
+    private let subtitles = ["选择角色或服装，左侧预览动作。原始 Spine 3.8 素材需先安装本地转换工具。","每只桌宠可单独设置位置、动作和活动范围。","管理窗口行为、动画帧率和启动偏好。"]
     var body:some View {
         HStack(spacing:0) {
             sidebar
@@ -217,7 +217,7 @@ struct SettingsView:View {
                 HStack {
                     Text(root.path).lineLimit(1).truncationMode(.middle).foregroundStyle(slate)
                     Spacer()
-                    chip("刷新") { store.gpu.cache.removeAllObjects(); store.loadLibrary(root) }
+                    chip("刷新") { store.gpu.motions.removeAllObjects(); store.gpu.cache.removeAllObjects(); store.loadLibrary(root) }
                 }
             } else {
                 Text("可选择已有的模型库目录，也可直接导入单个角色文件夹。").foregroundStyle(slate).font(.caption)
@@ -235,7 +235,7 @@ struct SettingsView:View {
                 Text("\(Int((value.wrappedValue*(suffix=="%" ? 100 : 1)).rounded()))\(suffix)")
                     .font(.system(size:11,weight:.bold,design:.monospaced)).foregroundStyle(cyan).padding(3).background(cyan.opacity(0.08))
             }
-            Slider(value:value,in:range,step:suffix=="%" ? 0.01 : 1).controlSize(.small)
+            Slider(value:Binding(get:{value.wrappedValue},set:{v in value.wrappedValue = suffix=="%" ? (v*100).rounded()/100 : v.rounded()}),in:range).controlSize(.small)
         }.padding(11).tile(input)
     }
     private var audio:some View {

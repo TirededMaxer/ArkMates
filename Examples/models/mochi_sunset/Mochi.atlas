@@ -1,0 +1,47 @@
+Mochi.png
+size: 2048,1024
+format: RGBA8888
+filter: Linear,Linear
+repeat: none
+body
+  rotate: false
+  xy: 68, 140
+  size: 376, 232
+  orig: 376, 232
+  offset: 0, 0
+  index: -1
+head
+  rotate: false
+  xy: 540, 62
+  size: 456, 388
+  orig: 456, 388
+  offset: 0, 0
+  index: -1
+eyes
+  rotate: false
+  xy: 1174, 220
+  size: 212, 72
+  orig: 212, 72
+  offset: 0, 0
+  index: -1
+paw
+  rotate: false
+  xy: 1746, 210
+  size: 92, 92
+  orig: 92, 92
+  offset: 0, 0
+  index: -1
+foot
+  rotate: false
+  xy: 204, 732
+  size: 104, 72
+  orig: 104, 72
+  offset: 0, 0
+  index: -1
+tail
+  rotate: false
+  xy: 584, 622
+  size: 368, 292
+  orig: 368, 292
+  offset: 0, 0
+  index: -1

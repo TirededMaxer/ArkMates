@@ -29,6 +29,7 @@ final class GPU {
     let device: MTLDevice
     let queue: MTLCommandQueue
     var pipelines = [MTLRenderPipelineState]()
+    let motions = NSCache<NSURL,Motion>()
     let cache = NSCache<NSURL, Page>()
     init() throws {
         guard let gpu = MTLCreateSystemDefaultDevice(), let q = gpu.makeCommandQueue() else {
@@ -36,6 +37,7 @@ final class GPU {
         }
         device = gpu
         queue = q
+        motions.totalCostLimit = 128*1024*1024
         cache.totalCostLimit = 96*1024*1024
         let lib = try gpu.makeLibrary(source: shader, options:nil)
         for blend in 0...3 {
@@ -85,44 +87,60 @@ final class Page {
 }
 
 final class Rig {
-    let handle: OpaquePointer
-    var pages = [Page]()
-    var premultiplied = [UInt32]()
+    let motion:Motion
+    let pages:[Page]
+    var premultiplied:[UInt32]
     let center: SIMD2<Float>
     let span: Float
+    var time:Float = 0
+    var kind = 0
     init(_ model: Model, _ gpu: GPU) throws {
-        let binary = try model.validate()
-        guard let rig = amOpen(model.atlas.path,model.skeleton.path,binary ? 1 : 0) else {
-            throw PetError("无法加载骨骼，请检查 Spine 3.8 数据和图集")
+        let file = try model.playbackFile()
+        if let existing = gpu.motions.object(forKey:file as NSURL) { motion = existing }
+        else {
+            motion = try Motion(file)
+            gpu.motions.setObject(motion,forKey:file as NSURL,cost:motion.cost)
         }
-        handle = rig
-        do {
-            while let name = amTexture(rig,Int32(pages.count)) {
-                let file = String(cString:name)
-                guard safeName(file) else { throw PetError("不支持嵌套贴图路径") }
-                pages.append(try gpu.page(model.folder.appendingPathComponent(file)))
-                premultiplied.append(model.pma ? 1 : 0)
-            }
-            let frame = amStep(rig,0)
-            guard frame.count>0, !pages.isEmpty else { throw PetError("待机动作没有可显示的图层") }
-            var lo = SIMD2<Float>(repeating:.infinity), hi = -lo
-            for v in UnsafeBufferPointer(start:frame.vertices,count:Int(frame.count)) {
-                lo = simd_min(lo,SIMD2(v.x,v.y))
-                hi = simd_max(hi,SIMD2(v.x,v.y))
-            }
-            center = (lo+hi)/2
-            span = max(hi.x-lo.x,hi.y-lo.y)*1.15
-            guard span.isFinite && span>0 else { throw PetError("模型大小无效") }
-        } catch { amClose(rig); throw error }
+        pages = try motion.pages.map { try gpu.page(model.folder.appendingPathComponent($0)) }
+        premultiplied = pages.map { _ in model.pma ? 1 : 0 }
+        var lo = SIMD2<Float>(repeating:.infinity), hi = -lo
+        for v in motion.clips[0].frames[0].vertices {
+            lo = simd_min(lo,SIMD2(v.x,v.y))
+            hi = simd_max(hi,SIMD2(v.x,v.y))
+        }
+        center = (lo+hi)/2
+        span = max(hi.x-lo.x,hi.y-lo.y)*1.15
+        guard span.isFinite && span>0 else { throw PetError("模型大小无效") }
     }
-    deinit { amClose(handle) }
+    @discardableResult func play(_ index:Int)->Float {
+        time = 0
+        kind = motion.clips[index].frames.isEmpty ? 0 : index
+        return motion.clips[index].duration
+    }
+    func step(_ delta:Float)->Pose {
+        let clip = motion.clips[kind]
+        time = (time+delta).truncatingRemainder(dividingBy:clip.duration)
+        let position = time/clip.duration*Float(clip.frames.count)
+        let i = min(clip.frames.count-1,Int(position))
+        let a = clip.frames[i], b = clip.frames[(i+1)%clip.frames.count]
+        let weight = position-Float(i)
+        guard weight>0.001,a.count==b.count,a.batches.count==b.batches.count else { return a }
+        var result = a
+        for j in a.vertices.indices {
+            let v = a.vertices[j], w = b.vertices[j]
+            if v.u != w.u || v.v != w.v { return a }
+            result.vertices[j].x += (w.x-v.x)*weight
+            result.vertices[j].y += (w.y-v.y)*weight
+        }
+        return result
+    }
 }
 
 final class Stage: MTKView {
     let gpu:GPU
     var rig:Rig
     var mirror = false
-    var frameData = AMFrame()
+    var frameData = Pose()
     var transform = SIMD4<Float>()
     var last = CACurrentMediaTime()
     private var action = -1
@@ -152,8 +170,7 @@ final class Stage: MTKView {
     required init(coder:NSCoder) { fatalError() }
     func play(_ kind:Int, once:Bool = false) {
         if action == kind && !once { return }
-        let duration = amPlay(rig.handle,Int32(kind),once ? 0 : 1)
-        if duration <= 0 { _ = amPlay(rig.handle,0,1) }
+        let duration = rig.play(kind)
         action = kind
         remaining = once ? Double(duration) : 0
     }
@@ -163,7 +180,7 @@ final class Stage: MTKView {
         last = now
         remaining -= dt
         if !interacting { play(walking ? 1 : 0) }
-        frameData = amStep(rig.handle,Float(dt))
+        frameData = rig.step(Float(dt))
         draw()
     }
     override func draw(_ dirtyRect:NSRect) {
@@ -176,7 +193,7 @@ final class Stage: MTKView {
         transform = SIMD4(rig.center.x,rig.center.y,(mirror ? -zoom : zoom)/Float(bounds.width),zoom/Float(bounds.height))
         encoder.setVertexBuffer(buffer,offset:0,index:0)
         encoder.setVertexBytes(&transform,length:16,index:1)
-        for batch in UnsafeBufferPointer(start:f.batches,count:Int(f.batchCount)) {
+        for batch in f.batches {
             let i = Int(batch.page)
             encoder.setRenderPipelineState(gpu.pipelines[Int(batch.blend)])
             encoder.setFragmentTexture(rig.pages[i].texture,index:0)
@@ -195,7 +212,7 @@ final class Stage: MTKView {
                       Float(2*point.y/bounds.height-1)/transform.w+transform.y)
         func cross(_ a:SIMD2<Float>,_ b:SIMD2<Float>)->Float { a.x*b.y-a.y*b.x }
         let f = frameData
-        for batch in UnsafeBufferPointer(start:f.batches,count:Int(f.batchCount)) {
+        for batch in f.batches {
             for i in stride(from:Int(batch.first),to:Int(batch.first+batch.count),by:3) {
                 let a = f.vertices[i], b = f.vertices[i+1], c = f.vertices[i+2]
                 let v = SIMD2(b.x-a.x,b.y-a.y), w = SIMD2(c.x-a.x,c.y-a.y), d = p-SIMD2(a.x,a.y)

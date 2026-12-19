@@ -31,6 +31,7 @@ final class Actor {
         panel.isMovable = false
         panel.contentView = stage
         panel.title = pet.model.name
+        panel.ignoresMouseEvents = true
         let screen = NSScreen.main!.visibleFrame
         let origin = pet.location ?? CGPoint(x:screen.maxX-pet.size-40-Double(index%5)*145,y:screen.minY+10+Double(index/5)*140)
         panel.setFrame(CGRect(origin:origin,size:CGSize(width:pet.size,height:pet.size)),display:false)
@@ -46,9 +47,8 @@ final class Actor {
         stage.context = { [weak self] event in self?.menu?(event) }
     }
     deinit { panel.orderOut(nil) }
-    func drag() {
+    func drag(to p:CGPoint = NSEvent.mouseLocation) {
         guard let start, !config.locked else { return }
-        let p = NSEvent.mouseLocation
         if hypot(p.x-start.x,p.y-start.y)>3 { moved = true }
         guard moved else { return }
         panel.setFrameOrigin(CGPoint(x:initial.x+p.x-start.x,y:initial.y+p.y-start.y))
@@ -179,6 +179,9 @@ final class Desktop:NSObject, ObservableObject, NSApplicationDelegate {
         }
         schedule()
         if prefs.openSettings || !message.isEmpty { openSettings() }
+        #if TESTING
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.6) { self.testDesktop() }
+        #endif
     }
     func applicationShouldHandleReopen(_ sender:NSApplication,hasVisibleWindows flag:Bool)->Bool { openSettings(); return true }
     func applicationWillTerminate(_ notification:Notification) { saveNow() }

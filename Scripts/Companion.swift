@@ -9,7 +9,9 @@ NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: image)
 let ctx = NSGraphicsContext.current!.cgContext
 let ink = 0x233349, snow = 0xfffcf4, shade = 0xcedfe9, blush = 0xffa59d
 func color(_ n: Int) -> CGColor {
-    CGColor(red: CGFloat(n >> 16)/255, green: CGFloat((n >> 8) & 255)/255,
+    let palette = [0x068ab5:0xc44748,0x27c7e0:0xff8463,0x00a3cb:0xc44748,0x37799a:0xa45536]
+    let n = CommandLine.arguments.contains("--sunset") ? (palette[n] ?? n) : n
+    return CGColor(red: CGFloat(n >> 16)/255, green: CGFloat((n >> 8) & 255)/255,
             blue: CGFloat(n & 255)/255, alpha: 1)
 }
 func paint(_ fill: Int, _ line: CGFloat = 0) {
